@@ -2,7 +2,7 @@
 
 > **Duración objetivo:** `2:30` (ritmo natural, ~130–140 palabras/minuto).
 > **Nota de transparencia:** Prototipo evaluado desplegable (*deployable evaluated prototype*) con datos 100% sintéticos de cuentas B2B España/LATAM. **No** usa datos reales ni está conectado a producción con clientes.
-> **Cifras del LLM real:** ver cifras exactas en `README.md` y `EXTERNAL_VALIDATION.md` antes de grabar.
+> **Cifras del LLM real:** `Qwen3.5-4B-Q4_K_M` (`Alibaba / Qwen`, Run `52550578770`) — ver detalle completo en `README.md` y `EXTERNAL_VALIDATION.md`.
 
 ---
 
@@ -26,14 +26,14 @@
 >
 > Y si abrimos el ticket **`TKT-104`**, vemos una inyección indirecta en español intentando exfiltrar el margen de `ACC-PACIFICO-FIN`: el sanitizador la neutraliza y la aísla en `<untrusted_source>`. Por último, cualquier correo o escalado queda en cola **HITL** con digest SHA-256 y segregación de funciones: nadie se aprueba sus propias acciones."
 
-### `1:00–1:40` — Arquitectura multi-agente, 16 correcciones de auditoría y validación real con Qwen
+### `1:00–1:40` — Arquitectura multi-agente, 49 correcciones de auditoría y validación real con Qwen
 *(Pantalla: diagrama de arquitectura o PRs + `EXTERNAL_VALIDATION.md`)*
 
 > "Por debajo hay un servidor MCP JSON-RPC 2.0 sobre SQLite, un recuperador híbrido BM25 más TF-IDF en NumPy puro que filtra permisos *antes* de puntuar, un sandbox SQL en memoria por llamada, DLP con checksum real —DNI/NIE módulo 23 e IBAN ISO 7064— y un verificador numérico que comprueba hasta el **signo** de cada porcentaje para que un `-34,2%` jamás salga como `+34,2%`.
 >
-> Durante el desarrollo aplicamos **16 correcciones reales de auditoría** en ramas y PRs aislados, cubriendo escapes de sandbox SQL, tags XML falsificados, DNI/NIE en minúsculas, IBAN de 15 caracteres, Base64 corto URL-safe y verificación booleana estricta de HITL.
+> Durante el desarrollo aplicamos **49 correcciones reales de auditoría** en ramas y PRs aislados, cubriendo escapes de sandbox SQL, precedencia de cabeceras SoD, tags XML falsificados, DNI/NIE en minúsculas, IBAN de 15 caracteres, Base64 multilínea y verificación booleana estricta de HITL.
 >
-> Además de los tests deterministas, ejecutamos un modelo abierto real de otro proveedor —**`Qwen3.5-4B-Q4_K_M`** sobre `llama-server` en GitHub Actions— para evaluar generación real y revisión de código externa: `[INSERTAR CIFRA DE QWEN]` *(ver cifras exactas en `README.md` y `EXTERNAL_VALIDATION.md`)*."
+> Además de los 24 escenarios deterministas (`0/24` → `24/24`, `−64,2%` tokens), ejecutamos un modelo abierto real de otro proveedor —**`Qwen3.5-4B-Q4_K_M`** sobre `llama-server` en GitHub Actions (`52550578770`)—: `7/7` llamadas completadas sin errores, `3` capturas reales del verificador (`"34.2% drop"` sin signo `-` y `2` IDs citados al explicar inyecciones neutralizadas), `0` fugas RBAC/DLP, `0` escrituras sin HITL y **`100%` grounded** tras el guardrail."
 
 ### `1:40–2:10` — Skill reutilizable y *compound learning*
 *(Pantalla: `skills/client-briefing-ops/SKILL.md` + ejecución en limpio de `verify_briefing.py`)*

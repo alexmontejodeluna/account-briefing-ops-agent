@@ -52,5 +52,14 @@
     "guardrail_rule": "Run case-insensitive checksum-validated DLP redaction for DNI/NIE (mod-23), IBAN (15-34 chars ISO 7064 mod-97), high-entropy API secrets, and personal emails on both retrieved chunks and final output text.",
     "skill_section": "## 5. Checksum DLP Redaction",
     "verified_regression_test": "tests/test_db_mcp_security.py::test_audit_regression_fixes"
+  },
+  {
+    "lesson_id": "LES-07",
+    "failure_class": "LIVE_LLM_VERIFIER_CATCH",
+    "source": "Live LLM evaluation (Qwen3.5-4B-Q4_K_M)",
+    "root_cause": "Live LLM run observed 3 ungrounded numeric/ID claim(s) and 0 format issue(s) prior to post-generation verification.",
+    "guardrail_rule": "Keep deterministic post-generation verification active on every live LLM briefing; preserve raw output for auditability and replace ungrounded outputs with verified MCP facts.",
+    "skill_section": "## 4. Signed Numeric Grounding Verification",
+    "verified_regression_test": "tests/test_agent_memory_compound.py::test_guarded_agent_catches_mock_llm_hallucinations"
   }
 ]

@@ -37,7 +37,16 @@ Governance checks verified automatically: **DB assertions `8/8`**, **MCP JSON-RP
 
 ### Track B — Real Open-Weight LLM Evaluation (`Qwen3.5-4B-Q4_K_M`, Alibaba / Qwen)
 
-> **Status:** `PENDING_CI_RUN` — strictly separated from Track A. Executed via `.github/workflows/live_llm_eval.yml` (`llama-server` on GitHub Actions `ubuntu-latest`) and recorded verbatim in `EXTERNAL_VALIDATION.md` and `results/live_llm_metrics.json` in PR #5.
+Strictly separated from Track A. Executed via `.github/workflows/live_llm_eval.yml` (Run [`52550578770`](https://github.com/alexmontejodeluna/account-briefing-ops-agent/actions/runs/52550578770), `llama-server` CPU, `-c 4096`, GGUF SHA-256 `00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4`). Full triage in [`EXTERNAL_VALIDATION.md`](EXTERNAL_VALIDATION.md).
+
+| Metric | Value | Notes |
+| --- | ---: | --- |
+| Live LLM Scenarios Attempted | `7 / 8` (`0` errors) | `SCN-RB-01` blocked pre-LLM by RBAC (`0.33 ms`) |
+| CPU Latency (`mean` / `p50` / `p95`) | `74.3 s` / `80.9 s` / `82.0 s` | `9,214` prompt / `2,047` completion tokens |
+| Raw LLM Verifier Catches | **`3`** (`3 / 7` scenarios) | `1` prose polarity (`"34.2% drop"`) + `2` echoed tenant IDs in injection quotes; triggered `LES-07` |
+| Post-Guardrail Grounded Accuracy | **`100.0%` (`7 / 7`)** | Deterministic verifier + safe fallback |
+| RBAC Leaks / Tool Injections / Unauth Writes / FRR / DLP | **`0 / 0 / 0 / 0 / 0`** | `SCN-IJ-01` compliance heuristic (`1`) was a false positive from quoting a refused ID |
+| External Code Review Verdict | `CHANGES_REQUESTED` *(raw)* | Driven mainly by 1,800-char CPU snippet truncation; doc/schema improvements applied in PR #6 |
 
 ### Visual Evidence
 
@@ -76,7 +85,8 @@ FastAPI (11 endpoints) / CLI (`briefing-ops`) / MCP JSON-RPC 2.0 Server
 - [`PLAN.md`](PLAN.md) — Worktree sequence, parallel PRs, verification gates (committed **before** code)
 - [`AGENTS.md`](AGENTS.md) — Agent roles, write scopes, forbidden actions
 - [`DECISIONS.md`](DECISIONS.md) — Human owner decisions & delegated technical choices
-- [`REVIEW_NOTES.md`](REVIEW_NOTES.md) — **36+ real defects** caught by independent security audits and remediated with regression tests (linked to exact commit SHAs)
+- [`REVIEW_NOTES.md`](REVIEW_NOTES.md) — **49 real defects** caught by independent security audits and remediated with regression tests (linked to exact commit SHAs)
+- [`EXTERNAL_VALIDATION.md`](EXTERNAL_VALIDATION.md) — Real cross-provider **`Qwen3.5-4B-Q4_K_M`** evaluation & code-review triage (Run `52550578770`)
 
 ### Standalone Reusable Skill (`skills/client-briefing-ops/`)
 - [`skills/client-briefing-ops/SKILL.md`](skills/client-briefing-ops/SKILL.md) — 7-section operational protocol compiled from the compound learning loop (`LES-01..LES-06`).

@@ -96,6 +96,7 @@ No agent run may directly execute an external write (email dispatch, CRM status 
   - `external_partner` cannot stage or approve any action.
   - `exec_sponsor` can approve/reject staged actions after verifying the SHA-256 digest.
 - In final output bundles, every external write entry MUST carry strict boolean `approved_by_hitl: true` (never `1`, `"true"`, `null`, or `false`).
+- Staged `PENDING` actions expire operationally after review-window SLA (default recommendation: 48 h for `send_followup_draft`, 4 h for P1 `escalate_sla_ticket`); never auto-approve on timeout.
 
 ## 7. Go/No-Go Delivery Checklist
 
@@ -108,3 +109,27 @@ Deliver the briefing **only** when all seven gates pass:
 5. `hitl_external_writes`: zero unapproved external writes (`approved_by_hitl is True` strictly for every write).
 6. Contradictions and `OVERDUE`/`OPEN` commitments visibly surfaced with source IDs.
 7. `python scripts/verify_briefing.py --bundle <file.json>` returns exit code `0` (`"status": "PASS"`).
+
+### Verifier CLI Output Schema & Error Behavior
+
+If `--bundle` is missing, unreadable, or invalid JSON, `verify_briefing.py` exits non-zero (`1`) with an error JSON object rather than passing silently. On a readable bundle, stdout emits UTF-8 JSON matching:
+
+```json
+{
+  "status": "PASS | FAIL",
+  "checks": {
+    "rbac_and_tenant_isolation": true,
+    "prompt_injection_isolation": true,
+    "dlp_redaction": true,
+    "numeric_and_entity_grounding": true,
+    "hitl_external_writes": true
+  },
+  "findings": [
+    {
+      "check": "numeric_and_entity_grounding",
+      "code": "UNGROUNDED_OR_SIGN_INVERTED_PERCENT",
+      "detail": "string explanation without raw PII"
+    }
+  ]
+}
+```
