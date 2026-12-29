@@ -304,6 +304,9 @@ def test_cli_run_verify_saved_and_offline_workbench(tmp_path: Path) -> None:
     # Zero raw unredacted synthetic DNI/IBAN fixture leaks
     assert "12345678Z" not in html_text
     assert "ES9121000418450200051332" not in html_text
+    # UI polish assertions: neutral disabled buttons & explicit sample/lifecycle ledger header
+    assert "button.action-btn.danger:disabled" in html_text
+    assert "benchmark lifecycle verified=" in html_text
 
 
 def test_readme_vs_metrics_consistency() -> None:

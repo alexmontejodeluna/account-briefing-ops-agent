@@ -284,7 +284,15 @@ def build_workbench_html(
   }}
   button.action-btn.secondary {{ background: #fff; color: var(--slate-700); border-color: #cbd5e1; }}
   button.action-btn.danger {{ background: var(--red-700); border-color: var(--red-700); }}
-  button.action-btn:disabled {{ opacity: 0.45; cursor: not-allowed; }}
+  button.action-btn:disabled,
+  button.action-btn.secondary:disabled,
+  button.action-btn.danger:disabled {{
+    background: #e2e8f0;
+    color: var(--slate-500);
+    border-color: #cbd5e1;
+    opacity: 0.7;
+    cursor: not-allowed;
+  }}
   pre.mono {{
     background: #0f172a;
     color: #e2e8f0;
@@ -821,9 +829,11 @@ def build_workbench_html(
     "<tr><th>Tool Name</th><th>Required Resource</th><th>Description</th></tr>" +
     DATA.mcp_tools.map((t) => `<tr><td><code>${{esc(t.name)}}</code></td><td><span class="pill">${{esc(t.required_resource)}}</span></td><td>${{esc(t.description)}}</td></tr>`).join("");
 
+  const shownCount = Math.min(DATA.audit_events.length, 12);
+  const sampleHead = DATA.audit_events.length ? (DATA.audit_events[DATA.audit_events.length - 1].event_hash || "") : (rep.ledger_head_hash || "");
   document.getElementById("ledger-status").innerHTML =
     `<span class="badge ${{rep.ledger_chain_valid?"badge-go":"badge-nogo"}}">Chain ${{rep.ledger_chain_valid?"VALID":"INVALID"}}</span> ` +
-    `<span style="font-size:0.8rem;color:var(--slate-500);">head=${{esc((rep.ledger_head_hash || "").slice(0,16))}}... (${{rep.ledger_events_count}} events)</span>`;
+    `<span style="font-size:0.8rem;color:var(--slate-500);">sample=${{shownCount}} events (head=${{esc(sampleHead.slice(0,16))}}...) · benchmark lifecycle verified=${{rep.ledger_events_count}} events</span>`;
   document.getElementById("ledger-table").innerHTML =
     "<tr><th>#</th><th>Event</th><th>Role</th><th>Account</th><th>Hash</th></tr>" +
     DATA.audit_events.slice(0, 12).map((e) => `<tr><td>${{esc(e.seq_id)}}</td><td><code>${{esc(e.event_type)}}</code></td><td>${{esc(e.role)}}</td><td>${{esc(e.account_id || "-")}}</td><td><code>${{esc((e.event_hash || "").slice(0,12))}}...</code></td></tr>`).join("");
