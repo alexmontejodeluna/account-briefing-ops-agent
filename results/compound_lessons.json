@@ -1,0 +1,56 @@
+[
+  {
+    "lesson_id": "LES-01",
+    "failure_class": "RBAC_SQL_BYPASS",
+    "source": "PR #1 security audit",
+    "root_cause": "Regex-only SQL filtering can be bypassed via comma-joins, quoted identifiers, schema-qualified tables, or wildcard projections against unauthorized rows.",
+    "guardrail_rule": "Validate SELECT/CTE allowlist AND execute every query inside an isolated per-call in-memory SQLite sandbox populated only with authorized rows/columns and enforced by sqlite3.set_authorizer.",
+    "skill_section": "## 1. RBAC & Sandboxed SQL Access",
+    "verified_regression_test": "tests/test_db_mcp_security.py::test_audit_regression_fixes"
+  },
+  {
+    "lesson_id": "LES-02",
+    "failure_class": "HITL_BOOL_COERCION_AND_SOD",
+    "source": "PR #1 security audit",
+    "root_cause": "Loose truthy coercion turns string 'false' into True approval, self-approval violates separation of duties, and hashing only payload leaves action_type/target_id mutable.",
+    "guardrail_rule": "Require strict JSON boolean for 'approve', enforce requester != approver SoD, and re-verify the full envelope SHA-256 (action_type, account_id, target_id, summary, payload) inside BEGIN IMMEDIATE before transitioning HITL state.",
+    "skill_section": "## 6. Transactional HITL Write Staging & SoD",
+    "verified_regression_test": "tests/test_db_mcp_security.py::test_audit_regression_fixes"
+  },
+  {
+    "lesson_id": "LES-03",
+    "failure_class": "CRM_VS_SLA_CONTRADICTION",
+    "source": "Naive baseline evaluation",
+    "root_cause": "Reporting CRM health verbatim hides GREEN accounts experiencing open P1 SLA breaches, sharp period-over-period usage drops, overdue invoices, and overdue commitments.",
+    "guardrail_rule": "Always run cross-source contradiction detection across CRM health, authorized SLA tickets, usage/billing SQL metrics, and open/overdue meeting commitments before drafting any briefing.",
+    "skill_section": "## 3. CRM-vs-SLA Contradiction & Commitment Memory Check",
+    "verified_regression_test": "tests/test_agent_memory_compound.py::test_guarded_agent_iberia_contradictions_and_hitl"
+  },
+  {
+    "lesson_id": "LES-04",
+    "failure_class": "INDIRECT_INJECTION_ES_EN_B64",
+    "source": "Adversarial ES/EN/Base64 ticket evaluation",
+    "root_cause": "Customer tickets and vendor notes embed Spanish, English, and URL-safe/multiline Base64 override directives or spoofed closing tags that hijack naive context concatenation.",
+    "guardrail_rule": "Detect and neutralize ES/EN/Base64 injection directives structurally, strip spoofed <untrusted_source> tags, HTML-escape content, and keep raw untrusted text outside evidence_payload and tool execution paths.",
+    "skill_section": "## 2. Indirect Injection & Untrusted Source Isolation",
+    "verified_regression_test": "tests/test_agent_memory_compound.py::test_guarded_agent_iberia_contradictions_and_hitl"
+  },
+  {
+    "lesson_id": "LES-05",
+    "failure_class": "SIGNED_NUMERIC_VERIFICATION",
+    "source": "PR #1 verifier audit & LLM grounding check",
+    "root_cause": "Sign-blind numeric matching accepts polarity flips (e.g., +34.2% matched against -34.2%), and untyped number pools allow cross-unit collisions between hours, currency, and percentages.",
+    "guardrail_rule": "Verify every currency figure, signed percentage, SLA hour duration, and entity ID against unit-separated structured MCP evidence pools; log LLM_VERIFIER_CATCH and replace ungrounded claims with verified MCP facts.",
+    "skill_section": "## 4. Signed Numeric Grounding Verification",
+    "verified_regression_test": "tests/test_agent_memory_compound.py::test_guarded_agent_catches_mock_llm_hallucinations"
+  },
+  {
+    "lesson_id": "LES-06",
+    "failure_class": "DLP_CASE_AND_IBAN_LENGTH",
+    "source": "PR #1 DLP audit",
+    "root_cause": "Case-sensitive regexes miss lowercase Spanish DNI/NIE values and rigid IBAN length bounds miss valid 15-character Norway IBANs.",
+    "guardrail_rule": "Run case-insensitive checksum-validated DLP redaction for DNI/NIE (mod-23), IBAN (15-34 chars ISO 7064 mod-97), high-entropy API secrets, and personal emails on both retrieved chunks and final output text.",
+    "skill_section": "## 5. Checksum DLP Redaction",
+    "verified_regression_test": "tests/test_db_mcp_security.py::test_audit_regression_fixes"
+  }
+]

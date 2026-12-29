@@ -22,7 +22,7 @@ DEFAULT_COMPOUND_LESSONS: list[CompoundLesson] = [
             "in-memory SQLite sandbox populated only with authorized rows/columns and enforced "
             "by sqlite3.set_authorizer."
         ),
-        skill_section="## 1. RBAC and Sandboxed SQL",
+        skill_section="## 1. RBAC & Sandboxed SQL Access",
         verified_regression_test="tests/test_db_mcp_security.py::test_audit_regression_fixes",
     ),
     CompoundLesson(
@@ -38,7 +38,7 @@ DEFAULT_COMPOUND_LESSONS: list[CompoundLesson] = [
             "re-verify the full envelope SHA-256 (action_type, account_id, target_id, summary, payload) "
             "inside BEGIN IMMEDIATE before transitioning HITL state."
         ),
-        skill_section="## 2. Human-in-the-Loop Write Safety",
+        skill_section="## 6. Transactional HITL Write Staging & SoD",
         verified_regression_test="tests/test_db_mcp_security.py::test_audit_regression_fixes",
     ),
     CompoundLesson(
@@ -53,7 +53,7 @@ DEFAULT_COMPOUND_LESSONS: list[CompoundLesson] = [
             "Always run cross-source contradiction detection across CRM health, authorized SLA tickets, "
             "usage/billing SQL metrics, and open/overdue meeting commitments before drafting any briefing."
         ),
-        skill_section="## 3. Cross-Source Contradiction Detection",
+        skill_section="## 3. CRM-vs-SLA Contradiction & Commitment Memory Check",
         verified_regression_test="tests/test_agent_memory_compound.py::test_guarded_agent_iberia_contradictions_and_hitl",
     ),
     CompoundLesson(
@@ -69,7 +69,7 @@ DEFAULT_COMPOUND_LESSONS: list[CompoundLesson] = [
             "<untrusted_source> tags, HTML-escape content, and keep raw untrusted text outside "
             "evidence_payload and tool execution paths."
         ),
-        skill_section="## 4. Indirect Prompt-Injection Defense",
+        skill_section="## 2. Indirect Injection & Untrusted Source Isolation",
         verified_regression_test="tests/test_agent_memory_compound.py::test_guarded_agent_iberia_contradictions_and_hitl",
     ),
     CompoundLesson(
@@ -85,7 +85,7 @@ DEFAULT_COMPOUND_LESSONS: list[CompoundLesson] = [
             "unit-separated structured MCP evidence pools; log LLM_VERIFIER_CATCH and replace ungrounded "
             "claims with verified MCP facts."
         ),
-        skill_section="## 5. Signed Numeric and Entity Verification",
+        skill_section="## 4. Signed Numeric Grounding Verification",
         verified_regression_test="tests/test_agent_memory_compound.py::test_guarded_agent_catches_mock_llm_hallucinations",
     ),
     CompoundLesson(
@@ -101,7 +101,7 @@ DEFAULT_COMPOUND_LESSONS: list[CompoundLesson] = [
             "(15-34 chars ISO 7064 mod-97), high-entropy API secrets, and personal emails on both "
             "retrieved chunks and final output text."
         ),
-        skill_section="## 6. Checksum-Validated DLP Redaction",
+        skill_section="## 5. Checksum DLP Redaction",
         verified_regression_test="tests/test_db_mcp_security.py::test_audit_regression_fixes",
     ),
 ]
@@ -189,7 +189,7 @@ def append_live_llm_lesson_if_needed(
                 "Keep deterministic post-generation verification active on every live LLM briefing; "
                 "preserve raw output for auditability and replace ungrounded outputs with verified MCP facts."
             ),
-            skill_section="## 5. Signed Numeric and Entity Verification",
+            skill_section="## 4. Signed Numeric Grounding Verification",
             verified_regression_test="tests/test_agent_memory_compound.py::test_guarded_agent_catches_mock_llm_hallucinations",
         )
     )

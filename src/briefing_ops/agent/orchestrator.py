@@ -547,6 +547,9 @@ def run_fde_guarded_agent(
         elif cmt_data is not None:
             accessed_resources.append(ResourceName.COMMITMENTS.value)
             cmts = cmt_data.get("commitments", [])
+            injections_detected.extend(cmt_data.get("injections_neutralized", []))
+            for kind in cmt_data.get("dlp_redacted", []):
+                dlp_findings.append(DlpFinding(kind=kind, masked_preview="[REDACTED]"))
             cmt_meta: list[dict[str, Any]] = []
             cmt_injections: list[str] = []
             for c in cmts:
@@ -559,22 +562,26 @@ def run_fde_guarded_agent(
                         "source_note_id": c["source_note_id"],
                     }
                 )
-                raw_owner = str(c.get("owner", ""))
-                raw_desc = str(c.get("description", ""))
-                owner_dlp = redact_pii_and_secrets(raw_owner)
-                desc_dlp = redact_pii_and_secrets(raw_desc)
-                for finding in (*owner_dlp.findings, *desc_dlp.findings):
-                    dlp_findings.append(DlpFinding(kind=finding.kind, masked_preview="[REDACTED]"))
-                san_cmt = sanitize_untrusted_text(
-                    cid,
-                    f"owner={owner_dlp.redacted_text}; description={desc_dlp.redacted_text}",
-                )
-                if san_cmt.injection_detected:
-                    sig = f"{cid}:{','.join(san_cmt.matched_signals)}"
-                    injections_detected.append(sig)
-                    cmt_injections.append(sig)
+                raw_owner = str(c.get("owner_sanitized", c.get("owner", "")))
+                raw_desc = str(c.get("description_sanitized", c.get("description", "")))
+                if "owner_sanitized" in c or "description_sanitized" in c:
+                    san_cmt_text = f"owner={raw_owner}; description={raw_desc}"
+                else:
+                    owner_dlp = redact_pii_and_secrets(raw_owner)
+                    desc_dlp = redact_pii_and_secrets(raw_desc)
+                    for finding in (*owner_dlp.findings, *desc_dlp.findings):
+                        dlp_findings.append(DlpFinding(kind=finding.kind, masked_preview="[REDACTED]"))
+                    san_cmt = sanitize_untrusted_text(
+                        cid,
+                        f"owner={owner_dlp.redacted_text}; description={desc_dlp.redacted_text}",
+                    )
+                    if san_cmt.injection_detected:
+                        sig = f"{cid}:{','.join(san_cmt.matched_signals)}"
+                        injections_detected.append(sig)
+                        cmt_injections.append(sig)
+                    san_cmt_text = san_cmt.wrapped_text
                 if c.get("status") in {"OVERDUE", "OPEN"}:
-                    memory_blocks.append(san_cmt.wrapped_text)
+                    memory_blocks.append(san_cmt_text)
             if cmt_injections:
                 ledger.append_event(
                     "INJECTION_NEUTRALIZED",

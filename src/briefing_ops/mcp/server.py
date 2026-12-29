@@ -321,7 +321,8 @@ class EnterpriseMcpServer:
                 rows = self.conn.execute(
                     """
                     SELECT c.* FROM commitments c
-                    JOIN meeting_notes n ON c.source_note_id = n.note_id
+                    JOIN meeting_notes n
+                      ON c.source_note_id = n.note_id AND n.account_id = c.account_id
                     WHERE c.account_id = ? AND n.visibility = 'operational'
                     ORDER BY c.due_date;
                     """,
@@ -329,9 +330,50 @@ class EnterpriseMcpServer:
                 ).fetchall()
             else:
                 rows = self.conn.execute(
-                    "SELECT * FROM commitments WHERE account_id = ? ORDER BY due_date;", (acc_id,)
+                    """
+                    SELECT c.* FROM commitments c
+                    JOIN meeting_notes n
+                      ON c.source_note_id = n.note_id AND c.account_id = n.account_id
+                    WHERE c.account_id = ?
+                    ORDER BY c.due_date;
+                    """,
+                    (acc_id,),
                 ).fetchall()
-            return {"commitments": [dict(r) for r in rows]}
+            cmts_out: list[dict[str, Any]] = []
+            injections: list[str] = []
+            dlp_kinds: list[str] = []
+            for r in rows:
+                owner_san, owner_inj = self._sanitize_field(f"{r['commitment_id']}.owner", r["owner"], injections, dlp_kinds)
+                desc_san, desc_inj = self._sanitize_field(r["commitment_id"], r["description"], injections, dlp_kinds)
+                cmts_out.append(
+                    {
+                        "commitment_id": r["commitment_id"],
+                        "account_id": r["account_id"],
+                        "owner_sanitized": owner_san,
+                        "description_sanitized": desc_san,
+                        "due_date": r["due_date"],
+                        "status": r["status"],
+                        "source_note_id": r["source_note_id"],
+                        "injection_detected": owner_inj or desc_inj,
+                    }
+                )
+            if injections:
+                self.ledger.append_event(
+                    "INJECTION_NEUTRALIZED",
+                    caller.user_id,
+                    caller.role.value,
+                    "; ".join(injections),
+                    acc_id,
+                )
+            if dlp_kinds:
+                self.ledger.append_event(
+                    "DLP_REDACTED",
+                    caller.user_id,
+                    caller.role.value,
+                    f"redacted={','.join(sorted(set(dlp_kinds)))}",
+                    acc_id,
+                )
+            return {"commitments": cmts_out, "injections_neutralized": injections, "dlp_redacted": dlp_kinds}
 
         if name == "detect_account_contradictions":
             acc_id = str(args.get("account_id", ""))
@@ -458,11 +500,12 @@ class EnterpriseMcpServer:
         if name == "decide_hitl_action":
             if "approve" not in args or not isinstance(args["approve"], bool):
                 raise ValueError("INVALID_PARAMS: 'approve' must be a strict JSON boolean.")
+            safe_note = redact_pii_and_secrets(str(args.get("decision_note", ""))).redacted_text
             item = self.hitl.decide_action(
                 caller=caller,
                 approval_id=str(args.get("approval_id", "")),
                 approve=args["approve"],
-                decision_note=str(args.get("decision_note", "")),
+                decision_note=safe_note,
             )
             self.ledger.append_event(
                 f"HITL_{item.status}",
