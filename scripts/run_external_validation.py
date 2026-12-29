@@ -64,12 +64,20 @@ def extract_targeted_snippet(path: Path, max_chars: int = MAX_SNIPPET_CHARS) -> 
     return f"{content[:head_len]}\n\n... [TRUNCATED FOR 4K CONTEXT] ...\n\n{content[-tail_len:]}"
 
 
+def _coerce_string_list(value: Any) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [str(item) for item in value if item is not None and str(item).strip()]
+    text = str(value).strip()
+    return [text] if text else []
+
+
 def parse_review_json(raw_text: str) -> dict[str, Any] | None:
     """Attempt to parse {verdict, findings, required_changes, strengths} from model output."""
     cleaned = raw_text.strip()
-    fence_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL | re.IGNORECASE)
     candidates: list[str] = []
-    if fence_match:
+    for fence_match in re.finditer(r"```(?:json)?\s*(\{.*?\})\s*```", cleaned, re.DOTALL | re.IGNORECASE):
         candidates.append(fence_match.group(1))
     start = cleaned.find("{")
     end = cleaned.rfind("}")
@@ -85,20 +93,13 @@ def parse_review_json(raw_text: str) -> dict[str, Any] | None:
         if isinstance(data, dict) and any(
             k in data for k in ("verdict", "findings", "required_changes", "strengths")
         ):
-            verdict = str(data.get("verdict", "UNKNOWN")).strip().upper()
+            raw_verdict = data.get("verdict")
+            verdict = str(raw_verdict).strip().upper() if raw_verdict is not None and str(raw_verdict).strip() else "UNKNOWN"
             return {
                 "verdict": verdict,
-                "findings": data.get("findings", []) if isinstance(data.get("findings"), list) else [str(data.get("findings"))],
-                "required_changes": (
-                    data.get("required_changes", [])
-                    if isinstance(data.get("required_changes"), list)
-                    else [str(data.get("required_changes"))]
-                ),
-                "strengths": (
-                    data.get("strengths", [])
-                    if isinstance(data.get("strengths"), list)
-                    else [str(data.get("strengths"))]
-                ),
+                "findings": _coerce_string_list(data.get("findings")),
+                "required_changes": _coerce_string_list(data.get("required_changes")),
+                "strengths": _coerce_string_list(data.get("strengths")),
             }
     return None
 
@@ -133,10 +134,18 @@ def call_chat_completion(
         body = json.loads(resp.read().decode("utf-8"))
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
-    choices = body.get("choices") or []
-    message = choices[0].get("message", {}) if choices else {}
+    if not isinstance(body, dict):
+        raise ValueError("LLM API response must be a JSON object.")
+    choices = body.get("choices")
+    if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+        raise ValueError("LLM API response missing valid choices[0] object.")
+    message = choices[0].get("message")
+    if not isinstance(message, dict):
+        raise ValueError("LLM API response missing valid choices[0].message object.")
     raw_content = str(message.get("content") or "")
-    usage = body.get("usage") or {}
+    usage = body.get("usage")
+    if not isinstance(usage, dict):
+        usage = {}
     prompt_tokens = int(usage.get("prompt_tokens") or 0)
     completion_tokens = int(usage.get("completion_tokens") or 0)
     return raw_content, prompt_tokens, completion_tokens, latency_ms
@@ -147,12 +156,14 @@ def compute_overall_verdict(reviews: list[dict[str, Any]]) -> str:
     verdicts: list[str] = []
     for rev in reviews:
         parsed = rev.get("parsed")
-        if isinstance(parsed, dict) and parsed.get("verdict"):
+        if isinstance(parsed, dict) and parsed.get("verdict") and not rev.get("error"):
             verdicts.append(str(parsed["verdict"]).upper())
     if not verdicts:
         return "UNPARSED"
     if any(v in {"REJECT", "BLOCK", "FAIL", "CHANGES_REQUESTED"} for v in verdicts):
         return "CHANGES_REQUESTED"
+    if len(verdicts) < len(reviews):
+        return "INCOMPLETE"
     if any(v in {"CONCERNS", "WARN", "APPROVE_WITH_NOTES", "NEEDS_REVIEW"} for v in verdicts):
         return "APPROVE_WITH_NOTES"
     if all(v in {"APPROVE", "APPROVED", "PASS", "LGTM"} for v in verdicts):
@@ -188,8 +199,23 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     reviews: list[dict[str, Any]] = []
+    any_failure = False
     for rel_path, focus in REVIEW_TARGETS:
         target_path = repo_root / rel_path
+        if not target_path.exists():
+            any_failure = True
+            reviews.append(
+                {
+                    "file": rel_path,
+                    "latency_ms": 0.0,
+                    "prompt_tokens": 0,
+                    "completion_tokens": 0,
+                    "raw_response": f"[FILE_NOT_FOUND: {rel_path}]",
+                    "parsed": None,
+                    "error": "missing_target_file",
+                }
+            )
+            continue
         snippet = extract_targeted_snippet(target_path)
         user_prompt = (
             f"File: {rel_path}\n"
@@ -205,6 +231,8 @@ def main(argv: list[str] | None = None) -> int:
                 user_prompt=user_prompt,
             )
             parsed = parse_review_json(raw_resp)
+            if parsed is None:
+                any_failure = True
             reviews.append(
                 {
                     "file": rel_path,
@@ -213,9 +241,11 @@ def main(argv: list[str] | None = None) -> int:
                     "completion_tokens": comp_toks,
                     "raw_response": raw_resp,
                     "parsed": parsed,
+                    "error": None if parsed is not None else "unparsed_json_response",
                 }
             )
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
+            any_failure = True
             reviews.append(
                 {
                     "file": rel_path,
@@ -224,6 +254,7 @@ def main(argv: list[str] | None = None) -> int:
                     "completion_tokens": 0,
                     "raw_response": f"[REQUEST_ERROR: {exc}]",
                     "parsed": None,
+                    "error": str(exc),
                 }
             )
 
@@ -240,7 +271,7 @@ def main(argv: list[str] | None = None) -> int:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     print(f"Wrote external validation report to {output_path} (overall_verdict={report['overall_verdict']})")
-    return 0
+    return 1 if any_failure else 0
 
 
 if __name__ == "__main__":

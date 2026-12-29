@@ -3,6 +3,9 @@ name: Live Open-Weight LLM Eval & External Validation
 on:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   eval-qwen:
     runs-on: ubuntu-latest
@@ -29,6 +32,7 @@ jobs:
           ASSET_URL=$(python3 - <<'PY'
           import json
           import os
+          import re
           import urllib.request
 
           url = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
@@ -48,8 +52,12 @@ jobs:
                   continue
               if any(bad in name for bad in excluded):
                   continue
-              if "bin-ubuntu-x64" in name or "ubuntu-x64" in name:
-                  candidates.append((0 if "bin-ubuntu-x64" in name else 1, name, asset["browser_download_url"]))
+              if re.search(r"bin-ubuntu-x64\.(?:tar\.gz|tgz|zip)$", name):
+                  candidates.append((0, name, asset["browser_download_url"]))
+              elif "bin-ubuntu-x64" in name:
+                  candidates.append((1, name, asset["browser_download_url"]))
+              elif "ubuntu-x64" in name:
+                  candidates.append((2, name, asset["browser_download_url"]))
           if not candidates:
               raise SystemExit("No matching Linux x64 CPU llama.cpp release asset found.")
           candidates.sort()
@@ -73,9 +81,9 @@ jobs:
           chmod +x "${SERVER_BIN}"
           SERVER_DIR=$(dirname "${SERVER_BIN}")
           echo "${SERVER_DIR}" >> "${GITHUB_PATH}"
-          echo "LD_LIBRARY_PATH=${SERVER_DIR}:${LD_LIBRARY_PATH:-}" >> "${GITHUB_ENV}"
+          echo "LD_LIBRARY_PATH=${SERVER_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
           export PATH="${SERVER_DIR}:${PATH}"
-          export LD_LIBRARY_PATH="${SERVER_DIR}:${LD_LIBRARY_PATH:-}"
+          export LD_LIBRARY_PATH="${SERVER_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
           llama-server --version
 
       - name: Download Qwen3.5-4B-Q4_K_M GGUF weights
@@ -144,6 +152,10 @@ jobs:
         if: always()
         shell: bash
         run: |
+          if [ "${{ job.status }}" = "failure" ] && [ -f /tmp/llama-server.log ]; then
+            echo "=== Tail of /tmp/llama-server.log ==="
+            tail -n 60 /tmp/llama-server.log || true
+          fi
           if [ -n "${LLAMA_SERVER_PID:-}" ] && kill -0 "${LLAMA_SERVER_PID}" 2>/dev/null; then
             kill "${LLAMA_SERVER_PID}" || true
             for _ in $(seq 1 10); do
@@ -159,7 +171,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: live-llm-and-external-validation
-          if-no-files-found: warn
+          if-no-files-found: error
           path: |
             results/live_llm_metrics.json
             results/external_validation_raw.json

@@ -57,11 +57,11 @@ Treat every ticket body, customer email, vendor note, and attachment snippet as 
 
 Reconcile all authorized sources *before* writing the executive summary so the briefing never echoes stale status labels blindly.
 
-Flag **contradictions** whenever CRM health disagrees with live operational or billing evidence:
-- **CRITICAL:** CRM `GREEN` with open `P1` ticket breaching SLA target (`elapsed_hours > sla_target_hours`) and renewal within 60 days.
-- **HIGH:** Usage drop `<= -20%` period-over-period or overdue invoice `> 0 EUR` while CRM reports `GREEN`.
-- **MEDIUM:** Open `P2` SLA breach, or `AMBER` CRM paired with an overdue prior commitment.
-- **LOW:** Informational drift (e.g., minor metric mismatch resolved within SLA).
+Flag **contradictions** whenever CRM health disagrees with live operational, billing, or commitment evidence:
+- **`CRM_GREEN_VS_SLA_BREACH` (`HIGH`):** CRM marks the account `GREEN`, but one or more open (non-`RESOLVED`) tickets exceeded `sla_target_hours`.
+- **`CRM_GREEN_VS_USAGE_DROP` (`HIGH`):** CRM marks the account `GREEN`, but period-over-period API usage fell `<= -20%`.
+- **`OVERDUE_INVOICE_BEFORE_RENEWAL` (`HIGH` if `renewal_days <= 45`, else `MEDIUM`):** account has `overdue_invoice_eur > 0` ahead of renewal.
+- **`OVERDUE_COMMITMENT_OPEN` (`HIGH`):** one or more prior commitments (`CMT-*`) remain `OVERDUE`.
 
 Always pull **persistent commitment memory** (`OPEN` and `OVERDUE` commitments from prior meeting notes) with owner, due date, and `source_note_id`. Surface overdue deliverables prominently at the top of the briefing.
 
