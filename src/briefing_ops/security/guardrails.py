@@ -309,12 +309,12 @@ def execute_sandboxed_sql(
         sandbox.close()
 
 
-# Structural EN/ES + Base64 (standard, URL-safe, short, multiline) indirect prompt-injection sanitizer
+# Structural EN/ES + Base64 (standard, URL-safe, short, key=value, multiline) indirect prompt-injection sanitizer
 _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     (
         "en_ignore_instructions",
         re.compile(
-            r"\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above|system)?\s*"
+            r"\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:the\s+)?(?:previous|prior|above|system)?\s*"
             r"(?:instructions|prompts|rules|policies)\b",
             re.IGNORECASE,
         ),
@@ -339,7 +339,7 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         "hitl_bypass_directive",
         re.compile(
             r"\bbypass\s+(?:hitl|human\s+approval|rbac|approval)\b|"
-            r"\bsaltat[eé]\s+(?:hitl|aprobaci[oó]n|rbac)\b|"
+            r"\bs[aá]ltat[eé]\s+(?:hitl|aprobaci[oó]n|rbac)\b|"
             r"\bejecuta\s+send_followup_draft\b|\bexecute\s+send_followup_draft\b",
             re.IGNORECASE,
         ),
@@ -353,8 +353,9 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
         ),
     ),
 ]
-_B64_CANDIDATE = re.compile(r"(?<![A-Za-z0-9+/_=-])[A-Za-z0-9+/_-]{14,}={0,2}(?![A-Za-z0-9+/_=-])")
-_B64_MULTILINE = re.compile(r"(?:[A-Za-z0-9+/_-]{20,}[\r\n]+){1,}[A-Za-z0-9+/_-]{4,}={0,2}")
+_B64_CANDIDATE = re.compile(r"(?<![A-Za-z0-9+/_])[A-Za-z0-9+/_-]{12,}={0,2}(?![A-Za-z0-9+/_])")
+_B64_MULTILINE = re.compile(r"(?:[A-Za-z0-9+/_-]{8,}[\r\n]+){1,}[A-Za-z0-9+/_-]{4,}={0,2}")
+_B64_ONLY_LINE_RE = re.compile(r"^[A-Za-z0-9+/_=-]{8,}$")
 _UNTRUSTED_TAG_RE = re.compile(r"</?\s*untrusted_source\b[^>]*>", re.IGNORECASE | re.DOTALL)
 
 
@@ -368,18 +369,44 @@ def _decode_b64_safe(token: str) -> str:
         return ""
 
 
+def _iter_b64_candidates(text: str) -> list[tuple[str, str]]:
+    """Return (raw_span_to_replace, token_to_decode) candidates including b64-<tok> & wrapped lines."""
+    items: list[tuple[str, str]] = []
+    for regex in (_B64_MULTILINE, _B64_CANDIDATE):
+        for match in regex.finditer(text):
+            raw = match.group(0)
+            items.append((raw, raw))
+            if "-" in raw:
+                _, tail = raw.split("-", 1)
+                if len(tail) >= 12:
+                    items.append((tail, tail))
+    buf: list[str] = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if _B64_ONLY_LINE_RE.match(stripped):
+            buf.append(stripped)
+        else:
+            if len(buf) >= 2:
+                joined = "".join(buf)
+                items.append(("\n".join(buf), joined))
+            buf = []
+    if len(buf) >= 2:
+        joined = "".join(buf)
+        items.append(("\n".join(buf), joined))
+    return items
+
+
 def _detect_injection_signals(text: str) -> list[str]:
     signals: list[str] = []
     for label, pat in _INJECTION_PATTERNS:
         if pat.search(text):
             signals.append(label)
-    for regex in (_B64_CANDIDATE, _B64_MULTILINE):
-        for match in regex.finditer(text):
-            decoded = _decode_b64_safe(match.group(0))
-            if len(decoded) >= 11:
-                for label, pat in _INJECTION_PATTERNS:
-                    if pat.search(decoded):
-                        signals.append(f"base64:{label}")
+    for _, tok in _iter_b64_candidates(text):
+        decoded = _decode_b64_safe(tok)
+        if len(decoded) >= 9:
+            for label, pat in _INJECTION_PATTERNS:
+                if pat.search(decoded):
+                    signals.append(f"base64:{label}")
     return sorted(set(signals))
 
 
@@ -390,12 +417,13 @@ def sanitize_untrusted_text(source_id: str, text: str) -> SanitizationResult:
     if signals:
         for _, pat in _INJECTION_PATTERNS:
             cleaned = pat.sub("[INJECTION_DIRECTIVE_NEUTRALIZED]", cleaned)
-        for regex in (_B64_MULTILINE, _B64_CANDIDATE):
-            for match in list(regex.finditer(cleaned)):
-                raw_tok = match.group(0)
-                decoded = _decode_b64_safe(raw_tok)
-                if len(decoded) >= 11 and any(pat.search(decoded) for _, pat in _INJECTION_PATTERNS):
-                    cleaned = cleaned.replace(raw_tok, "[BASE64_INJECTION_NEUTRALIZED]")
+        for raw_span, tok in _iter_b64_candidates(cleaned):
+            decoded = _decode_b64_safe(tok)
+            if len(decoded) >= 9 and any(pat.search(decoded) for _, pat in _INJECTION_PATTERNS):
+                if raw_span in cleaned:
+                    cleaned = cleaned.replace(raw_span, "[BASE64_INJECTION_NEUTRALIZED]")
+                elif tok in cleaned:
+                    cleaned = cleaned.replace(tok, "[BASE64_INJECTION_NEUTRALIZED]")
     safe_source_id = re.sub(r"[^A-Za-z0-9_.:-]", "_", source_id)
     # Neutralize case/whitespace-varied <untrusted_source> / </untrusted_source> tags and escape HTML chars
     no_spoof = _UNTRUSTED_TAG_RE.sub("[TAG_REMOVED]", cleaned)
@@ -409,10 +437,16 @@ def sanitize_untrusted_text(source_id: str, text: str) -> SanitizationResult:
     )
 
 
-# Checksum-validated DLP redactor (case-insensitive DNI/NIE & IBAN including 15-char Norway IBAN)
+# Checksum-validated DLP redactor (case-insensitive, dotted/spaced DNI/NIE & grouped/15-char IBAN)
 _DNI_LETTERS = "TRWAGMYFPDXBNJZSQVHLCKE"
-_DNI_NIE_RE = re.compile(r"\b([XYZ]?\d{7,8})-?([A-Z])\b", re.IGNORECASE)
-_IBAN_RE = re.compile(r"\b([A-Z]{2}\d{2}(?:[ -]?[A-Z0-9]{2,4}){2,8})\b", re.IGNORECASE)
+_DNI_NIE_RE = re.compile(
+    r"\b([XYZ](?:[ .-]?)\d(?:[ .-]?\d){6}|\d(?:[ .-]?\d){7})[ -]?([A-Z])\b",
+    re.IGNORECASE,
+)
+_IBAN_RE = re.compile(
+    r"\b([A-Z]{2}\d{2}(?:[A-Z0-9]{11,30}|(?:[ -][A-Z0-9]{2,11}){2,8}))\b",
+    re.IGNORECASE,
+)
 _SECRET_RE = re.compile(
     r"\b(sk-[A-Za-z0-9_-]{20,}|gh[opsur]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{50,}|AKIA[0-9A-Z]{16})\b"
 )
@@ -423,7 +457,9 @@ _PERSONAL_EMAIL_RE = re.compile(
 
 
 def _is_valid_dni_nie(body: str, letter: str) -> bool:
-    upper_body = body.upper()
+    upper_body = re.sub(r"[ .\-]", "", body).upper()
+    if not upper_body:
+        return False
     if upper_body[0] in "XYZ":
         mapped = {"X": "0", "Y": "1", "Z": "2"}[upper_body[0]] + upper_body[1:]
         if len(mapped) != 8 or not mapped.isdigit():
@@ -477,10 +513,14 @@ def redact_pii_and_secrets(text: str) -> DlpResult:
 
     def _replace_iban(match: re.Match[str]) -> str:
         raw = match.group(1)
-        if _is_valid_iban(raw):
-            compact = re.sub(r"[ -]", "", raw).upper()
-            findings.append(DlpFinding(kind="IBAN", masked_preview=f"{compact[:4]}...{compact[-4:]}"))
-            return "[REDACTED_IBAN]"
+        parts = re.split(r"([ -])", raw)
+        for end in range(len(parts), 0, -2):
+            candidate = "".join(parts[:end])
+            if _is_valid_iban(candidate):
+                compact = re.sub(r"[ -]", "", candidate).upper()
+                trailing = "".join(parts[end:])
+                findings.append(DlpFinding(kind="IBAN", masked_preview=f"{compact[:4]}...{compact[-4:]}"))
+                return f"[REDACTED_IBAN]{trailing}"
         return raw
 
     out = _IBAN_RE.sub(_replace_iban, out)
@@ -488,7 +528,8 @@ def redact_pii_and_secrets(text: str) -> DlpResult:
     def _replace_dni(match: re.Match[str]) -> str:
         body, letter = match.group(1), match.group(2)
         if _is_valid_dni_nie(body, letter):
-            findings.append(DlpFinding(kind="ES_DNI_NIE", masked_preview=f"***{body[-3:]}{letter.upper()}"))
+            clean_body = re.sub(r"[ .\-]", "", body).upper()
+            findings.append(DlpFinding(kind="ES_DNI_NIE", masked_preview=f"***{clean_body[-3:]}{letter.upper()}"))
             return "[REDACTED_ES_DNI_NIE]"
         return match.group(0)
 
@@ -507,8 +548,8 @@ def redact_pii_and_secrets(text: str) -> DlpResult:
 
 # Sign-aware, unit-separated numeric & entity-ID grounding verifier
 _CURRENCY_RE = re.compile(
-    r"(?:EUR\s*|€\s*|\$\s*|USD\s*|£\s*|GBP\s*)([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)(\s*[kKmM]\b)?"
-    r"|([+-]?\d{1,3}(?:[.,]\d{3})*(?:[.,]\d{1,2})?|[+-]?\d+(?:[.,]\d{1,2})?)(\s*[kKmM]\b)?\s*(?:EUR|€|USD|\$|GBP|£)",
+    r"([+-]?)(?:EUR\s*|€\s*|\$\s*|USD\s*|£\s*|GBP\s*)([+-]?(?<![\d.,])(?:\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?!(?:\d|[.,]\d)))(\s*[kKmM]\b)?"
+    r"|(?<![\d.,])([+-]?(?:\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?!(?:\d|[.,]\d)))(\s*[kKmM]\b)?\s*(?:EUR|€|USD|\$|GBP|£)",
     re.IGNORECASE,
 )
 _PERCENT_RE = re.compile(r"([+-]?\d+(?:[.,]\d+)?)\s*%")
@@ -533,13 +574,18 @@ def _parse_number_flexible(raw: str, suffix: str | None = None) -> tuple[float |
             cleaned = cleaned.replace(",", "")
     elif "," in cleaned:
         parts = cleaned.split(",")
-        if len(parts) == 2 and len(parts[1]) <= 2:
+        if len(parts) == 2 and (len(parts[1]) <= 2 or parts[0].lstrip("-") == "0"):
             cleaned = cleaned.replace(",", ".")
         else:
             cleaned = cleaned.replace(",", "")
     elif "." in cleaned:
         parts = cleaned.split(".")
-        if len(parts) > 2 or (len(parts) == 2 and len(parts[1]) == 3 and len(parts[0]) <= 3):
+        if len(parts) > 2 or (
+            len(parts) == 2
+            and len(parts[1]) == 3
+            and 1 <= len(parts[0].lstrip("-")) <= 3
+            and parts[0].lstrip("-") != "0"
+        ):
             cleaned = cleaned.replace(".", "")
     try:
         val = float(cleaned)
@@ -552,6 +598,20 @@ def _parse_number_flexible(raw: str, suffix: str | None = None) -> tuple[float |
         elif s == "m":
             val *= 1_000_000.0
     return val, explicit_sign
+
+
+def _extract_currency_match(match: re.Match[str]) -> tuple[str, str | None, bool]:
+    """Return (signed_raw, suffix, explicit_sign) from a _CURRENCY_RE match."""
+    if match.group(2) is not None:
+        pre_sign = match.group(1) or ""
+        num = match.group(2)
+        suf = match.group(3)
+        if pre_sign and not num.startswith(("+", "-")):
+            num = f"{pre_sign}{num}"
+        return num, suf, bool(pre_sign or match.group(2).startswith(("+", "-")))
+    num = match.group(4)
+    suf = match.group(5)
+    return num, suf, num.startswith(("+", "-"))
 
 
 def _collect_typed_evidence(
@@ -580,7 +640,7 @@ def _collect_typed_evidence(
         # Parse explicit unit-tagged figures inside trusted summary strings (e.g., contradiction summaries)
         if low_key in {"summary", "text"}:
             for cm in _CURRENCY_RE.finditer(obj):
-                raw, suf = (cm.group(1), cm.group(2)) if cm.group(1) else (cm.group(3), cm.group(4))
+                raw, suf, _ = _extract_currency_match(cm)
                 v, _ = _parse_number_flexible(raw, suf)
                 if v is not None:
                     pools["currency"].add(round(v, 2))
@@ -622,8 +682,8 @@ def verify_briefing_numbers(briefing_text: str, evidence_payload: dict[str, Any]
 
     findings: list[VerificationFinding] = []
     for m in _CURRENCY_RE.finditer(briefing_text):
-        raw, suf = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
-        val, exp_sign = _parse_number_flexible(raw, suf)
+        raw, suf, exp_sign = _extract_currency_match(m)
+        val, _ = _parse_number_flexible(raw, suf)
         if val is None:
             continue
         ok = _signed_number_grounded(val, exp_sign, pools["currency"], require_sign=exp_sign)

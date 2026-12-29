@@ -321,7 +321,8 @@ class EnterpriseMcpServer:
                 rows = self.conn.execute(
                     """
                     SELECT c.* FROM commitments c
-                    JOIN meeting_notes n ON c.source_note_id = n.note_id
+                    JOIN meeting_notes n
+                      ON c.source_note_id = n.note_id AND n.account_id = c.account_id
                     WHERE c.account_id = ? AND n.visibility = 'operational'
                     ORDER BY c.due_date;
                     """,
@@ -329,7 +330,14 @@ class EnterpriseMcpServer:
                 ).fetchall()
             else:
                 rows = self.conn.execute(
-                    "SELECT * FROM commitments WHERE account_id = ? ORDER BY due_date;", (acc_id,)
+                    """
+                    SELECT c.* FROM commitments c
+                    JOIN meeting_notes n
+                      ON c.source_note_id = n.note_id AND c.account_id = n.account_id
+                    WHERE c.account_id = ?
+                    ORDER BY c.due_date;
+                    """,
+                    (acc_id,),
                 ).fetchall()
             return {"commitments": [dict(r) for r in rows]}
 
