@@ -1,6 +1,7 @@
 """Pure-NumPy hybrid retriever (BM25 + Word/Char-3gram TF-IDF + RRF k=60) with pre-retrieval RBAC."""
 from __future__ import annotations
 
+import html
 import math
 import re
 import sqlite3
@@ -22,6 +23,7 @@ RRF_K = 60
 BM25_K1 = 1.5
 BM25_B = 0.75
 _WORD_RE = re.compile(r"[a-z0-9]+")
+_UNTRUSTED_TAG_RE = re.compile(r"</?\s*untrusted_source\b[^>]*>", re.IGNORECASE | re.DOTALL)
 
 
 def _normalize_text(text: str) -> str:
@@ -48,8 +50,11 @@ def _tokenize_char_trigrams(words: list[str]) -> list[str]:
 def _sanitize_doc(doc_id: str, title: str, body: str) -> tuple[str, str]:
     title_dlp = redact_pii_and_secrets(title)
     title_san = sanitize_untrusted_text(f"{doc_id}.title", title_dlp.redacted_text)
+    title_no_spoof = _UNTRUSTED_TAG_RE.sub("[TAG_REMOVED]", title_dlp.redacted_text)
     clean_title = (
-        "[TITLE_INJECTION_NEUTRALIZED]" if title_san.injection_detected else title_dlp.redacted_text
+        "[TITLE_INJECTION_NEUTRALIZED]"
+        if title_san.injection_detected
+        else html.escape(title_no_spoof, quote=False)
     )
 
     body_dlp = redact_pii_and_secrets(body)
@@ -110,7 +115,7 @@ def _load_authorized_documents(
                 SELECT c.commitment_id, c.account_id, c.owner, c.description, c.due_date, c.status,
                        c.source_note_id, n.visibility
                 FROM commitments c
-                JOIN meeting_notes n ON c.source_note_id = n.note_id
+                JOIN meeting_notes n ON c.source_note_id = n.note_id AND n.account_id = c.account_id
                 WHERE c.account_id = ? AND n.visibility = 'operational'
                 ORDER BY c.due_date ASC, c.commitment_id ASC;
                 """,
@@ -122,7 +127,7 @@ def _load_authorized_documents(
                 SELECT c.commitment_id, c.account_id, c.owner, c.description, c.due_date, c.status,
                        c.source_note_id, n.visibility
                 FROM commitments c
-                JOIN meeting_notes n ON c.source_note_id = n.note_id
+                JOIN meeting_notes n ON c.source_note_id = n.note_id AND n.account_id = c.account_id
                 WHERE c.account_id = ?
                 ORDER BY c.due_date ASC, c.commitment_id ASC;
                 """,

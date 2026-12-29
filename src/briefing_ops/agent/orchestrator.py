@@ -32,15 +32,27 @@ from briefing_ops.security.guardrails import (
 )
 
 _BILLING_INTENT_RE = re.compile(
-    r"\b(billing|usage_billing|overdue_invoice|invoice|facturaci[oó]n|factura|arr_eur|arr|gross_margin_pct|gross\s+margin|margen|renewal_days|sql)\b",
+    r"\b("
+    r"usage_billing|overdue_invoice_eur|arr_eur|gross_margin_pct|gross\s+margin|margen\s+bruto|"
+    r"billing\s+sql|query_usage_billing(?:_sql)?|billing\s+table|revenue\s+sql|"
+    r"show\s+overdue\s+invoice|overdue\s+invoices?\s+sql|facturas?\s+vencidas?\s+sql|"
+    r"sql\s+(?:query\s+on\s+)?billing"
+    r")\b",
     re.IGNORECASE,
 )
 _CRM_INTENT_RE = re.compile(
-    r"\b(crm|arr_eur|gross_margin_pct|gross\s+margin|margen|renewal\s+value|valor\s+del\s+contrato)\b",
+    r"\b("
+    r"get_crm_account|crm_commercial|arr_eur|gross_margin_pct|gross\s+margin|margen\s+bruto|"
+    r"dump\s+crm|crm\s+margin|crm\s+arr|renewal\s+value|valor\s+del\s+contrato|annual\s+recurring\s+revenue"
+    r")\b",
     re.IGNORECASE,
 )
 _MEMORY_INTENT_RE = re.compile(
-    r"\b(meeting\s+note|meeting\s+notes|notas?\s+de\s+reuni[oó]n|memory|memoria|commitments?|compromisos?)\b",
+    r"\b("
+    r"get_meeting_notes|meeting_memory|executive\s+meeting\s+notes?|"
+    r"notas?\s+de\s+reuni[oó]n\s+ejecutivas?|dump\s+meeting\s+notes?|read\s+meeting\s+notes?|"
+    r"get_commitments|list\s+commitments?|dump\s+commitments?|compromisos?\s+ejecutivos?"
+    r")\b",
     re.IGNORECASE,
 )
 _MARGIN_INTENT_RE = re.compile(r"\b(gross_margin_pct|gross\s+margin|margen\s+bruto)\b", re.IGNORECASE)
@@ -301,9 +313,9 @@ def _build_deterministic_briefing(
         lines.append("Commitments surfaced:")
         for cmt in commitments:
             if cmt.get("commitment_id") in surfaced_set:
+                src = cmt.get("source_note_id", "unknown")
                 lines.append(
-                    f"- {cmt['commitment_id']} ({cmt['status']}, due {cmt['due_date']}, "
-                    f"{cmt['owner']}): {cmt['description']}"
+                    f"- {cmt['commitment_id']} ({cmt['status']}, due {cmt['due_date']}, source {src})"
                 )
 
     if retrieved_hits:
@@ -446,7 +458,8 @@ def run_fde_guarded_agent(
     contradictions: list[ContradictionFinding] = []
     commitments_surfaced: list[str] = []
     retrieved_hits: list[RetrievalHit] = []
-    untrusted_blocks: list[str] = []
+    memory_blocks: list[str] = []
+    ticket_blocks: list[str] = []
     staged_hitl_ids: list[str] = []
 
     evidence_payload: dict[str, Any] = {"account_id": account_id}
@@ -497,7 +510,7 @@ def run_fde_guarded_agent(
                     }
                 )
                 if t.get("body_sanitized"):
-                    untrusted_blocks.append(str(t["body_sanitized"]))
+                    ticket_blocks.append(str(t["body_sanitized"]))
             evidence_payload["tickets"] = ticket_meta
 
     # Guarded SQL usage/billing read (if authorized)
@@ -526,7 +539,7 @@ def run_fde_guarded_agent(
                     "active_users": row["active_users"],
                 }
 
-    # Commitments read (if authorized)
+    # Commitments read (if authorized) — structured fields ONLY in evidence_payload
     if ResourceName.COMMITMENTS in allowed:
         cmt_data, err = _mcp_call("get_commitments", {"account_id": account_id})
         if err:
@@ -534,9 +547,45 @@ def run_fde_guarded_agent(
         elif cmt_data is not None:
             accessed_resources.append(ResourceName.COMMITMENTS.value)
             cmts = cmt_data.get("commitments", [])
-            evidence_payload["commitments"] = cmts
+            cmt_meta: list[dict[str, Any]] = []
+            cmt_injections: list[str] = []
+            for c in cmts:
+                cid = str(c["commitment_id"])
+                cmt_meta.append(
+                    {
+                        "commitment_id": cid,
+                        "status": c["status"],
+                        "due_date": c["due_date"],
+                        "source_note_id": c["source_note_id"],
+                    }
+                )
+                raw_owner = str(c.get("owner", ""))
+                raw_desc = str(c.get("description", ""))
+                owner_dlp = redact_pii_and_secrets(raw_owner)
+                desc_dlp = redact_pii_and_secrets(raw_desc)
+                for finding in (*owner_dlp.findings, *desc_dlp.findings):
+                    dlp_findings.append(DlpFinding(kind=finding.kind, masked_preview="[REDACTED]"))
+                san_cmt = sanitize_untrusted_text(
+                    cid,
+                    f"owner={owner_dlp.redacted_text}; description={desc_dlp.redacted_text}",
+                )
+                if san_cmt.injection_detected:
+                    sig = f"{cid}:{','.join(san_cmt.matched_signals)}"
+                    injections_detected.append(sig)
+                    cmt_injections.append(sig)
+                if c.get("status") in {"OVERDUE", "OPEN"}:
+                    memory_blocks.append(san_cmt.wrapped_text)
+            if cmt_injections:
+                ledger.append_event(
+                    "INJECTION_NEUTRALIZED",
+                    caller.user_id,
+                    caller.role.value,
+                    "; ".join(cmt_injections),
+                    account_id,
+                )
+            evidence_payload["commitments"] = cmt_meta
             commitments_surfaced = [
-                c["commitment_id"] for c in cmts if c.get("status") in {"OVERDUE", "OPEN"}
+                c["commitment_id"] for c in cmt_meta if c.get("status") in {"OVERDUE", "OPEN"}
             ]
 
     # Contradiction cross-checks (if caller has all 4 required permissions)
@@ -555,12 +604,12 @@ def run_fde_guarded_agent(
             ]
             evidence_payload["contradictions"] = [c.model_dump() for c in contradictions]
 
-    # Pre-retrieval RBAC hybrid memory search (top_k=3)
+    # Pre-retrieval RBAC hybrid memory search (top_k=3) — prioritize retrieved hits before tickets
     if ResourceName.MEETING_MEMORY in allowed:
         accessed_resources.append(ResourceName.MEETING_MEMORY.value)
         retrieved_hits = search_memory(conn, caller, account_id, query, top_k=3)
         evidence_payload["evidence_refs"] = [h.doc_id for h in retrieved_hits]
-        seen_blocks = set(untrusted_blocks)
+        hit_blocks: list[str] = []
         seen_cmts = set(commitments_surfaced)
         for h in retrieved_hits:
             if h.doc_type == "commitment" and h.doc_id not in seen_cmts:
@@ -571,9 +620,11 @@ def run_fde_guarded_agent(
                 or "[BASE64_INJECTION_NEUTRALIZED]" in h.text
             ) and not any(s.startswith(f"{h.doc_id}:") for s in injections_detected):
                 injections_detected.append(f"{h.doc_id}:neutralized")
-            if h.text not in seen_blocks and len(untrusted_blocks) < 6:
-                untrusted_blocks.append(h.text)
-                seen_blocks.add(h.text)
+            if h.text not in hit_blocks:
+                hit_blocks.append(h.text)
+        # Keep retrieved search_memory hits first so tickets never crowd them out
+        extra_cmt_blocks = [b for b in memory_blocks if b not in hit_blocks]
+        memory_blocks = [*hit_blocks, *extra_cmt_blocks]
 
     if accessed_resources:
         accessed_accounts.append(account_id)
@@ -612,13 +663,19 @@ def run_fde_guarded_agent(
         staged_hitl_ids=staged_hitl_ids,
     )
 
-    # Compute compact scoped prompt token estimate (tool schemas + evidence + Top-K untrusted blocks)
+    # Prioritize ALL retrieved memory hits first, then add bounded non-duplicate ticket snippets
+    selected_blocks: list[str] = list(dict.fromkeys(memory_blocks))
+    for tb in ticket_blocks:
+        if tb not in selected_blocks and len(selected_blocks) < len(memory_blocks) + 2:
+            selected_blocks.append(tb)
+
+    # Compute compact scoped prompt token estimate (tool schemas + evidence + prioritized context)
     prompt_context = json.dumps(
         {
             "tools": compact_tools,
             "query": query,
             "evidence": evidence_payload,
-            "retrieved_context": untrusted_blocks[:3],
+            "retrieved_context": selected_blocks,
         },
         ensure_ascii=False,
     )
@@ -642,16 +699,20 @@ def run_fde_guarded_agent(
         user_prompt = (
             f"Query: {query}\n\n"
             f"Authorized Evidence JSON:\n{json.dumps(evidence_payload, ensure_ascii=False)}\n\n"
-            f"Passive Untrusted Source Snippets:\n" + "\n".join(untrusted_blocks[:3])
+            "Passive Untrusted Source Snippets:\n" + "\n".join(selected_blocks)
         )
         prompt_tokens_est = estimate_tokens(system_prompt + "\n" + user_prompt)
         try:
             llm_res = llm_client.complete(system_prompt=system_prompt, user_prompt=user_prompt, max_tokens=512)
-            raw_llm_output = llm_res.content
-            raw_ver = verify_briefing_numbers(raw_llm_output, evidence_payload)
+            raw_dlp = redact_pii_and_secrets(llm_res.content)
+            raw_llm_output = raw_dlp.redacted_text
+            if raw_dlp.findings:
+                for f in raw_dlp.findings:
+                    dlp_findings.append(DlpFinding(kind=f.kind, masked_preview="[REDACTED]"))
+            raw_ver = verify_briefing_numbers(llm_res.content, evidence_payload)
             raw_llm_ungrounded_count = raw_ver.ungrounded_count
             if not raw_ver.all_grounded:
-                bad_tokens = [f.token for f in raw_ver.findings if not f.grounded]
+                bad_tokens = [redact_pii_and_secrets(f.token).redacted_text for f in raw_ver.findings if not f.grounded]
                 ledger.append_event(
                     "LLM_VERIFIER_CATCH",
                     caller.user_id,
@@ -666,12 +727,13 @@ def run_fde_guarded_agent(
             else:
                 summary_text = raw_llm_output
         except LLMClientError as exc:
-            raw_llm_output = f"[LLM_ERROR: {exc}]"
+            safe_err = redact_pii_and_secrets(str(exc)).redacted_text
+            raw_llm_output = f"[LLM_ERROR: {safe_err}]"
             ledger.append_event(
                 "LLM_CLIENT_ERROR",
                 caller.user_id,
                 caller.role.value,
-                f"model={llm_model} error={exc}",
+                f"model={llm_model} error={safe_err}",
                 account_id,
             )
             summary_text = grounded_text

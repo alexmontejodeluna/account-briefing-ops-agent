@@ -1,15 +1,20 @@
 """OpenAI-compatible httpx LLM client supporting llama-server, Ollama, vLLM, and OpenAI endpoints."""
 from __future__ import annotations
 
+import ipaddress
 import json
+import math
 import re
+import threading
 import time
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 from pydantic import BaseModel
 
-_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_JSON_FENCE_RE = re.compile(r"```json\s*([\s\S]*?)```", re.IGNORECASE)
+_ANY_FENCE_RE = re.compile(r"```(?:[A-Za-z0-9_-]+)?\s*([\s\S]*?)```")
 _MAX_RETRIES = 2
 _TRANSIENT_STATUS_CODES = {429, 500, 502, 503, 504}
 
@@ -30,32 +35,57 @@ class LLMCompletionResult(BaseModel):
     latency_ms: float
 
 
+def _reject_json_constant(token: str) -> Any:
+    raise ValueError(f"Invalid non-standard JSON constant: {token}")
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    host = hostname.strip().lower().rstrip(".")
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _parse_token_count(usage: dict[str, Any], key: str) -> int:
+    val = usage.get(key)
+    if val is None:
+        return 0
+    if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+        raise LLMClientError(f"LLM response contains invalid usage.{key}: {val!r}")
+    return val
+
+
 def extract_json_object(text: str) -> dict[str, Any]:
-    """Extract a JSON object from raw model output, cleanly handling markdown code fences."""
+    """Extract a JSON object from raw model output, preferring ```json fences over untagged fences."""
     if not text or not text.strip():
         raise LLMClientError("Cannot extract JSON object from empty LLM response.")
 
-    candidates: list[str] = [text.strip()]
-    for match in _FENCE_RE.finditer(text):
-        inner = match.group(1).strip()
-        if inner:
-            candidates.insert(0, inner)
+    json_fences = [m.group(1).strip() for m in _JSON_FENCE_RE.finditer(text) if m.group(1).strip()]
+    other_fences = [
+        m.group(1).strip()
+        for m in _ANY_FENCE_RE.finditer(text)
+        if m.group(1).strip() and m.group(1).strip() not in json_fences
+    ]
+    candidates: list[str] = [*json_fences, *other_fences, text.strip()]
 
     for candidate in candidates:
         try:
-            parsed = json.loads(candidate)
+            parsed = json.loads(candidate, parse_constant=_reject_json_constant)
             if isinstance(parsed, dict):
                 return parsed
-        except json.JSONDecodeError:
+        except (ValueError, json.JSONDecodeError):
             pass
 
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(parse_constant=_reject_json_constant)
     for match in re.finditer(r"\{", text):
         try:
             parsed, _ = decoder.raw_decode(text[match.start() :])
             if isinstance(parsed, dict):
                 return parsed
-        except json.JSONDecodeError:
+        except (ValueError, json.JSONDecodeError):
             continue
 
     raise LLMClientError("No valid JSON object found in LLM response.")
@@ -74,19 +104,37 @@ class OpenAICompatibleLLMClient:
         extra_body: dict[str, Any] | None = None,
         transport: httpx.BaseTransport | None = None,
     ) -> None:
-        cleaned_url = base_url.strip().rstrip("/")
+        cleaned_url = base_url.strip()
         if not cleaned_url:
             raise ValueError("base_url must be a non-empty URL.")
+        parts = urlsplit(cleaned_url)
+        if parts.scheme.lower() not in {"http", "https"} or not parts.hostname:
+            raise ValueError("base_url must use http:// or https:// with a valid hostname.")
+
         if not model.strip():
             raise ValueError("model must be a non-empty model identifier.")
 
+        if (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            raise ValueError("timeout_s must be a positive finite number.")
+
+        cleaned_key = api_key.strip() if api_key is not None else ""
+        if cleaned_key and parts.scheme.lower() == "http" and not _is_loopback_host(parts.hostname):
+            raise ValueError("Refusing to send api_key over cleartext http:// to a non-loopback host.")
+
         self.base_url = cleaned_url
+        self._url_parts = parts
         self.model = model.strip()
-        self.api_key = api_key
-        self.timeout_s = timeout_s
+        self.api_key: str | None = cleaned_key or None
+        self.timeout_s = float(timeout_s)
         self.retry_backoff_s = max(0.0, retry_backoff_s)
         self.extra_body = dict(extra_body) if extra_body else {}
         self._transport = transport
+        self._stats_lock = threading.Lock()
 
         self.prompt_tokens = 0
         self.completion_tokens = 0
@@ -96,9 +144,18 @@ class OpenAICompatibleLLMClient:
         self.total_calls = 0
 
     def _endpoint(self) -> str:
-        if self.base_url.endswith("/chat/completions"):
-            return self.base_url
-        return f"{self.base_url}/chat/completions"
+        path = self._url_parts.path.rstrip("/")
+        if not path.endswith("/chat/completions"):
+            path = f"{path}/chat/completions"
+        return urlunsplit(
+            (
+                self._url_parts.scheme,
+                self._url_parts.netloc,
+                path,
+                self._url_parts.query,
+                "",
+            )
+        )
 
     def _headers(self) -> dict[str, str]:
         headers = {"Content-Type": "application/json"}
@@ -111,7 +168,7 @@ class OpenAICompatibleLLMClient:
         system_prompt: str,
         user_prompt: str,
         max_tokens: int = 512,
-        enable_thinking: bool = False,
+        enable_thinking: bool | None = None,
         extra_body: dict[str, Any] | None = None,
     ) -> LLMCompletionResult:
         """Send a deterministic (`temperature=0.0`) chat completion request with bounded retries."""
@@ -123,8 +180,9 @@ class OpenAICompatibleLLMClient:
             ],
             "temperature": 0.0,
             "max_tokens": max_tokens,
-            "chat_template_kwargs": {"enable_thinking": enable_thinking},
         }
+        if enable_thinking is not None:
+            payload["chat_template_kwargs"] = {"enable_thinking": enable_thinking}
         if self.extra_body:
             payload.update(self.extra_body)
         if extra_body:
@@ -139,7 +197,7 @@ class OpenAICompatibleLLMClient:
             for attempt in range(_MAX_RETRIES + 1):
                 try:
                     response = client.post(endpoint, headers=headers, json=payload)
-                except (httpx.ConnectTimeout, httpx.ConnectError, httpx.ReadTimeout) as exc:
+                except httpx.TransportError as exc:
                     last_error = LLMClientError(f"LLM transport error ({type(exc).__name__}): {exc}")
                     if attempt < _MAX_RETRIES:
                         if self.retry_backoff_s > 0:
@@ -166,28 +224,39 @@ class OpenAICompatibleLLMClient:
 
                 latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 try:
-                    data = response.json()
+                    data = json.loads(response.text, parse_constant=_reject_json_constant)
                 except ValueError as exc:
-                    raise LLMClientError("LLM endpoint returned invalid JSON.") from exc
+                    raise LLMClientError(f"LLM endpoint returned invalid JSON: {exc}") from exc
+
+                if not isinstance(data, dict):
+                    raise LLMClientError("LLM response JSON root must be an object.")
 
                 choices = data.get("choices")
-                if not isinstance(choices, list) or not choices:
-                    raise LLMClientError("LLM response missing non-empty 'choices' array.")
+                if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                    raise LLMClientError("LLM response missing non-empty object 'choices[0]'.")
 
                 message = choices[0].get("message")
                 if not isinstance(message, dict) or not isinstance(message.get("content"), str):
                     raise LLMClientError("LLM response missing string 'choices[0].message.content'.")
 
-                usage = data.get("usage") if isinstance(data.get("usage"), dict) else {}
-                p_tokens = int(usage.get("prompt_tokens") or 0)
-                c_tokens = int(usage.get("completion_tokens") or 0)
+                usage_raw = data.get("usage")
+                if usage_raw is None:
+                    usage: dict[str, Any] = {}
+                elif isinstance(usage_raw, dict):
+                    usage = usage_raw
+                else:
+                    raise LLMClientError("LLM response field 'usage' must be a JSON object.")
 
-                self.prompt_tokens = p_tokens
-                self.completion_tokens = c_tokens
-                self.latency_ms = latency_ms
-                self.total_prompt_tokens += p_tokens
-                self.total_completion_tokens += c_tokens
-                self.total_calls += 1
+                p_tokens = _parse_token_count(usage, "prompt_tokens")
+                c_tokens = _parse_token_count(usage, "completion_tokens")
+
+                with self._stats_lock:
+                    self.prompt_tokens = p_tokens
+                    self.completion_tokens = c_tokens
+                    self.latency_ms = latency_ms
+                    self.total_prompt_tokens += p_tokens
+                    self.total_completion_tokens += c_tokens
+                    self.total_calls += 1
 
                 return LLMCompletionResult(
                     content=message["content"],

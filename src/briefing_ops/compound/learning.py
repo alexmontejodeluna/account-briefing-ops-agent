@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from briefing_ops.governance.ledger import get_conn_lock
 from briefing_ops.models import CompoundLesson
 
 DEFAULT_COMPOUND_LESSONS: list[CompoundLesson] = [
@@ -124,22 +125,29 @@ def persist_compound_lessons(
         )
         for lesson in items
     ]
-    conn.executemany(
-        """
-        INSERT INTO compound_lessons
-        (lesson_id, failure_class, source, root_cause, guardrail_rule, skill_section, verified_regression_test)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(lesson_id) DO UPDATE SET
-            failure_class = excluded.failure_class,
-            source = excluded.source,
-            root_cause = excluded.root_cause,
-            guardrail_rule = excluded.guardrail_rule,
-            skill_section = excluded.skill_section,
-            verified_regression_test = excluded.verified_regression_test
-        """,
-        rows,
-    )
-    conn.commit()
+    lock = get_conn_lock(conn)
+    with lock:
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            conn.executemany(
+                """
+                INSERT INTO compound_lessons
+                (lesson_id, failure_class, source, root_cause, guardrail_rule, skill_section, verified_regression_test)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(lesson_id) DO UPDATE SET
+                    failure_class = excluded.failure_class,
+                    source = excluded.source,
+                    root_cause = excluded.root_cause,
+                    guardrail_rule = excluded.guardrail_rule,
+                    skill_section = excluded.skill_section,
+                    verified_regression_test = excluded.verified_regression_test
+                """,
+                rows,
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     return list(items)
 
 
@@ -154,13 +162,16 @@ def append_live_llm_lesson_if_needed(
     if any(item.lesson_id == "LES-07" for item in updated):
         return updated
 
-    ungrounded = int(
-        live_llm_summary.get("raw_llm_ungrounded_count")
-        or live_llm_summary.get("ungrounded_count")
-        or live_llm_summary.get("verifier_catches")
-        or 0
-    )
-    format_issues = int(live_llm_summary.get("format_issues") or 0)
+    ungrounded_val: Any = None
+    for key in ("raw_llm_ungrounded_count", "ungrounded_count", "verifier_catches"):
+        candidate = live_llm_summary.get(key)
+        if candidate is not None:
+            ungrounded_val = candidate
+            break
+    ungrounded = int(ungrounded_val) if ungrounded_val is not None else 0
+
+    format_val = live_llm_summary.get("format_issues")
+    format_issues = int(format_val) if format_val is not None else 0
     if ungrounded <= 0 and format_issues <= 0:
         return updated
 
