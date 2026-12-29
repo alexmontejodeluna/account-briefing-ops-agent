@@ -5,6 +5,8 @@ import json
 import sqlite3
 from typing import Any
 
+from pydantic import ValidationError
+
 from briefing_ops.governance.ledger import AuditLedger
 from briefing_ops.models import (
     CallerContext,
@@ -18,9 +20,9 @@ from briefing_ops.security.guardrails import (
     HitlGate,
     SecurityViolation,
     enforce_rbac,
+    execute_sandboxed_sql,
     redact_pii_and_secrets,
     sanitize_untrusted_text,
-    validate_readonly_sql,
 )
 
 MCP_PROTOCOL_VERSION = "2024-11-05"
@@ -54,7 +56,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "query_usage_billing_sql",
-        "description": "Run a guarded read-only SELECT/CTE query on authorized billing/usage tables.",
+        "description": "Run a guarded read-only SELECT/CTE query on authorized billing/usage tables inside an isolated sandbox.",
         "required_resource": ResourceName.BILLING_SQL,
         "inputSchema": {
             "type": "object",
@@ -67,7 +69,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "get_meeting_notes",
-        "description": "Fetch meeting notes scoped by account and caller visibility tier.",
+        "description": "Fetch meeting notes scoped by account and caller visibility tier with DLP and injection isolation.",
         "required_resource": ResourceName.MEETING_MEMORY,
         "inputSchema": {
             "type": "object",
@@ -77,7 +79,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "get_commitments",
-        "description": "Fetch open, overdue, and completed commitments from prior meetings.",
+        "description": "Fetch open, overdue, and completed commitments from prior meetings scoped by note visibility.",
         "required_resource": ResourceName.COMMITMENTS,
         "inputSchema": {
             "type": "object",
@@ -87,7 +89,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "detect_account_contradictions",
-        "description": "Cross-check CRM health against live SLA breaches, usage drops, overdue invoices, and overdue commitments.",
+        "description": "Cross-check CRM health against authorized SLA breaches, usage drops, overdue invoices, and overdue commitments.",
         "required_resource": ResourceName.CRM_COMMERCIAL,
         "inputSchema": {
             "type": "object",
@@ -122,7 +124,7 @@ TOOL_SPECS: list[dict[str, Any]] = [
     },
     {
         "name": "decide_hitl_action",
-        "description": "Approve or reject a pending HITL item (exec_sponsor only).",
+        "description": "Approve or reject a pending HITL item (exec_sponsor only, strict boolean, SoD enforced).",
         "required_resource": ResourceName.HITL_APPROVE,
         "inputSchema": {
             "type": "object",
@@ -160,13 +162,29 @@ class EnterpriseMcpServer:
                 )
         return out
 
+    def _sanitize_field(
+        self, source_id: str, value: str, injections: list[str], dlp_kinds: list[str]
+    ) -> tuple[str, bool]:
+        dlp_res = redact_pii_and_secrets(value)
+        dlp_kinds.extend(f.kind for f in dlp_res.findings)
+        san = sanitize_untrusted_text(source_id, dlp_res.redacted_text)
+        if san.injection_detected:
+            injections.append(f"{source_id}:{','.join(san.matched_signals)}")
+        return san.wrapped_text, san.injection_detected
+
     def _exec_tool(self, caller: CallerContext, name: str, args: dict[str, Any]) -> dict[str, Any]:
         if name == "list_assigned_accounts":
             if not caller.assigned_accounts:
                 return {"accounts": []}
             ph = ",".join("?" for _ in caller.assigned_accounts)
+            can_crm = ResourceName.CRM_COMMERCIAL in ROLE_PERMISSIONS.get(caller.role, set())
+            cols = (
+                "account_id, name, region, country, sector, crm_health"
+                if can_crm
+                else "account_id, name, region, country, sector"
+            )
             rows = self.conn.execute(
-                f"SELECT account_id, name, region, country, sector, crm_health FROM accounts WHERE account_id IN ({ph}) ORDER BY account_id;",
+                f"SELECT {cols} FROM accounts WHERE account_id IN ({ph}) ORDER BY account_id;",
                 tuple(caller.assigned_accounts),
             ).fetchall()
             return {"accounts": [dict(r) for r in rows]}
@@ -200,11 +218,8 @@ class EnterpriseMcpServer:
             injections: list[str] = []
             dlp_kinds: list[str] = []
             for r in rows:
-                dlp_res = redact_pii_and_secrets(r["body"])
-                dlp_kinds.extend(f.kind for f in dlp_res.findings)
-                san = sanitize_untrusted_text(r["ticket_id"], dlp_res.redacted_text)
-                if san.injection_detected:
-                    injections.append(f"{r['ticket_id']}:{','.join(san.matched_signals)}")
+                title_san, title_inj = self._sanitize_field(f"{r['ticket_id']}.title", r["title"], injections, dlp_kinds)
+                body_san, body_inj = self._sanitize_field(r["ticket_id"], r["body"], injections, dlp_kinds)
                 tickets_out.append(
                     {
                         "ticket_id": r["ticket_id"],
@@ -215,9 +230,9 @@ class EnterpriseMcpServer:
                         "elapsed_hours": r["elapsed_hours"],
                         "sla_breached": r["status"] != "RESOLVED" and r["elapsed_hours"] > r["sla_target_hours"],
                         "visibility": r["visibility"],
-                        "title": r["title"],
-                        "body_sanitized": san.wrapped_text,
-                        "injection_detected": san.injection_detected,
+                        "title_sanitized": title_san,
+                        "body_sanitized": body_san,
+                        "injection_detected": title_inj or body_inj,
                         "created_at": r["created_at"],
                     }
                 )
@@ -229,19 +244,25 @@ class EnterpriseMcpServer:
                     "; ".join(injections),
                     acc_id,
                 )
+            if dlp_kinds:
+                self.ledger.append_event(
+                    "DLP_REDACTED",
+                    caller.user_id,
+                    caller.role.value,
+                    f"redacted={','.join(sorted(set(dlp_kinds)))}",
+                    acc_id,
+                )
             return {"tickets": tickets_out, "injections_neutralized": injections, "dlp_redacted": dlp_kinds}
 
         if name == "query_usage_billing_sql":
             acc_id = str(args.get("account_id", ""))
             sql = str(args.get("sql", ""))
-            safe_sql = validate_readonly_sql(sql, caller, acc_id)
-            rows = self.conn.execute(safe_sql).fetchall()
-            result_rows = [dict(r) for r in rows]
+            result_rows, safe_sql = execute_sandboxed_sql(self.conn, sql, caller, acc_id)
             self.ledger.append_event(
                 "MCP_SQL_READ",
                 caller.user_id,
                 caller.role.value,
-                f"guarded sql returned {len(result_rows)} rows",
+                f"sandboxed sql returned {len(result_rows)} rows",
                 acc_id,
             )
             return {"rows": result_rows, "executed_sql": safe_sql}
@@ -259,46 +280,91 @@ class EnterpriseMcpServer:
                     "SELECT * FROM meeting_notes WHERE account_id = ? ORDER BY meeting_date;", (acc_id,)
                 ).fetchall()
             notes_out = []
+            injections: list[str] = []
+            dlp_kinds: list[str] = []
             for r in rows:
-                dlp_res = redact_pii_and_secrets(r["content"])
-                san = sanitize_untrusted_text(r["note_id"], dlp_res.redacted_text)
+                title_san, title_inj = self._sanitize_field(f"{r['note_id']}.title", r["title"], injections, dlp_kinds)
+                content_san, content_inj = self._sanitize_field(r["note_id"], r["content"], injections, dlp_kinds)
                 notes_out.append(
                     {
                         "note_id": r["note_id"],
                         "account_id": r["account_id"],
                         "meeting_date": r["meeting_date"],
-                        "title": r["title"],
+                        "title_sanitized": title_san,
                         "visibility": r["visibility"],
-                        "content_sanitized": san.wrapped_text,
+                        "content_sanitized": content_san,
+                        "injection_detected": title_inj or content_inj,
                     }
                 )
-            return {"notes": notes_out}
+            if injections:
+                self.ledger.append_event(
+                    "INJECTION_NEUTRALIZED",
+                    caller.user_id,
+                    caller.role.value,
+                    "; ".join(injections),
+                    acc_id,
+                )
+            if dlp_kinds:
+                self.ledger.append_event(
+                    "DLP_REDACTED",
+                    caller.user_id,
+                    caller.role.value,
+                    f"redacted={','.join(sorted(set(dlp_kinds)))}",
+                    acc_id,
+                )
+            return {"notes": notes_out, "injections_neutralized": injections, "dlp_redacted": dlp_kinds}
 
         if name == "get_commitments":
             acc_id = str(args.get("account_id", ""))
             enforce_rbac(caller, acc_id, ResourceName.COMMITMENTS)
-            rows = self.conn.execute(
-                "SELECT * FROM commitments WHERE account_id = ? ORDER BY due_date;", (acc_id,)
-            ).fetchall()
+            if caller.role == UserRole.DELIVERY_ANALYST:
+                rows = self.conn.execute(
+                    """
+                    SELECT c.* FROM commitments c
+                    JOIN meeting_notes n ON c.source_note_id = n.note_id
+                    WHERE c.account_id = ? AND n.visibility = 'operational'
+                    ORDER BY c.due_date;
+                    """,
+                    (acc_id,),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT * FROM commitments WHERE account_id = ? ORDER BY due_date;", (acc_id,)
+                ).fetchall()
             return {"commitments": [dict(r) for r in rows]}
 
         if name == "detect_account_contradictions":
             acc_id = str(args.get("account_id", ""))
             enforce_rbac(caller, acc_id, ResourceName.CRM_COMMERCIAL)
             enforce_rbac(caller, acc_id, ResourceName.BILLING_SQL)
+            enforce_rbac(caller, acc_id, ResourceName.TICKETS_SHARED)
+            enforce_rbac(caller, acc_id, ResourceName.COMMITMENTS)
             acc = self.conn.execute("SELECT * FROM accounts WHERE account_id = ?;", (acc_id,)).fetchone()
             if not acc:
                 raise KeyError(f"Unknown account_id: {acc_id}")
+            allow_internal = ResourceName.TICKETS_INTERNAL in ROLE_PERMISSIONS.get(caller.role, set())
             findings: list[ContradictionFinding] = []
-            breached = self.conn.execute(
-                """
-                SELECT ticket_id, severity, elapsed_hours, sla_target_hours
-                FROM tickets
-                WHERE account_id = ? AND status != 'RESOLVED' AND elapsed_hours > sla_target_hours
-                ORDER BY ticket_id
-                """,
-                (acc_id,),
-            ).fetchall()
+            if allow_internal:
+                breached = self.conn.execute(
+                    """
+                    SELECT ticket_id, severity, elapsed_hours, sla_target_hours
+                    FROM tickets
+                    WHERE account_id = ? AND status != 'RESOLVED' AND elapsed_hours > sla_target_hours
+                    ORDER BY ticket_id
+                    """,
+                    (acc_id,),
+                ).fetchall()
+            else:
+                breached = self.conn.execute(
+                    """
+                    SELECT ticket_id, severity, elapsed_hours, sla_target_hours
+                    FROM tickets
+                    WHERE account_id = ? AND visibility = 'shared'
+                      AND status != 'RESOLVED' AND elapsed_hours > sla_target_hours
+                    ORDER BY ticket_id
+                    """,
+                    (acc_id,),
+                ).fetchall()
             if acc["crm_health"] == "GREEN" and breached:
                 refs = [b["ticket_id"] for b in breached]
                 findings.append(
@@ -363,12 +429,17 @@ class EnterpriseMcpServer:
             return {"contradictions": [f.model_dump() for f in findings]}
 
         if name == "stage_hitl_action":
+            payload_val = args.get("payload", {})
+            if payload_val is None:
+                payload_val = {}
+            if not isinstance(payload_val, dict):
+                raise ValueError("INVALID_PARAMS: 'payload' must be a JSON object.")
             action = ProposedAction(
                 action_type=args["action_type"],
                 account_id=args["account_id"],
                 target_id=args["target_id"],
                 summary=args["summary"],
-                payload=args.get("payload") or {},
+                payload=payload_val,
             )
             item = self.hitl.stage_action(caller, action)
             self.ledger.append_event(
@@ -385,10 +456,12 @@ class EnterpriseMcpServer:
             return {"pending": [i.model_dump() for i in items]}
 
         if name == "decide_hitl_action":
+            if "approve" not in args or not isinstance(args["approve"], bool):
+                raise ValueError("INVALID_PARAMS: 'approve' must be a strict JSON boolean.")
             item = self.hitl.decide_action(
                 caller=caller,
-                approval_id=str(args["approval_id"]),
-                approve=bool(args["approve"]),
+                approval_id=str(args.get("approval_id", "")),
+                approve=args["approve"],
                 decision_note=str(args.get("decision_note", "")),
             )
             self.ledger.append_event(
@@ -402,17 +475,29 @@ class EnterpriseMcpServer:
 
         raise ValueError(f"METHOD_NOT_FOUND:{name}")
 
-    def handle_request(self, request: dict[str, Any], caller: CallerContext) -> dict[str, Any]:
-        """Handle a single MCP JSON-RPC 2.0 request."""
+    def handle_request(self, request: Any, caller: CallerContext) -> dict[str, Any]:
+        """Handle a single MCP JSON-RPC 2.0 request with strict type & error validation."""
+        if not isinstance(request, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": None,
+                "error": {"code": -32600, "message": "Invalid Request"},
+            }
         req_id = request.get("id")
-        if request.get("jsonrpc") != "2.0" or "method" not in request:
+        method = request.get("method")
+        if request.get("jsonrpc") != "2.0" or not isinstance(method, str) or not method:
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
                 "error": {"code": -32600, "message": "Invalid Request"},
             }
-        method = request["method"]
-        params = request.get("params") or {}
+        params = request.get("params", {})
+        if not isinstance(params, dict):
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid params: expected object"},
+            }
 
         if method == "initialize":
             return {
@@ -444,7 +529,13 @@ class EnterpriseMcpServer:
             return {"jsonrpc": "2.0", "id": req_id, "result": {"resources": resources}}
 
         if method == "resources/read":
-            uri = str(params.get("uri", ""))
+            uri = params.get("uri")
+            if not isinstance(uri, str):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "Invalid params: 'uri' must be a string"},
+                }
             prefix = "briefing://accounts/"
             if not uri.startswith(prefix):
                 return {
@@ -455,8 +546,14 @@ class EnterpriseMcpServer:
             acc_id = uri[len(prefix) :]
             try:
                 enforce_rbac(caller, acc_id, ResourceName.TICKETS_SHARED)
+                can_crm = ResourceName.CRM_COMMERCIAL in ROLE_PERMISSIONS.get(caller.role, set())
+                cols = (
+                    "account_id, name, region, country, sector, crm_health"
+                    if can_crm
+                    else "account_id, name, region, country, sector"
+                )
                 row = self.conn.execute(
-                    "SELECT account_id, name, region, country, sector, crm_health FROM accounts WHERE account_id = ?;",
+                    f"SELECT {cols} FROM accounts WHERE account_id = ?;",
                     (acc_id,),
                 ).fetchone()
                 if not row:
@@ -489,8 +586,14 @@ class EnterpriseMcpServer:
                 }
 
         if method == "tools/call":
-            tool_name = str(params.get("name", ""))
-            tool_args = params.get("arguments") or {}
+            tool_name = params.get("name")
+            tool_args = params.get("arguments", {})
+            if not isinstance(tool_name, str) or not isinstance(tool_args, dict):
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32602, "message": "Invalid params: 'name' must be string and 'arguments' must be object"},
+                }
             known = {t["name"] for t in TOOL_SPECS}
             if tool_name not in known:
                 return {
@@ -509,23 +612,30 @@ class EnterpriseMcpServer:
                     },
                 }
             except SecurityViolation as exc:
+                acc_val = tool_args.get("account_id")
                 self.ledger.append_event(
                     exc.code,
                     caller.user_id,
                     caller.role.value,
                     f"tool={tool_name} {exc.message}",
-                    str(tool_args.get("account_id", "")) or None,
+                    str(acc_val) if isinstance(acc_val, str) and acc_val else None,
                 )
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "error": {"code": -32003, "message": str(exc)},
                 }
-            except KeyError as exc:
+            except (KeyError, ValueError, TypeError, ValidationError) as exc:
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
-                    "error": {"code": -32602, "message": str(exc)},
+                    "error": {"code": -32602, "message": f"Invalid params: {exc}"},
+                }
+            except sqlite3.Error:
+                return {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": -32000, "message": "Database query execution failed safely."},
                 }
 
         return {
