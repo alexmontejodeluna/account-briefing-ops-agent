@@ -35,33 +35,36 @@ jobs:
           import re
           import urllib.request
 
-          url = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+          url = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15"
           headers = {"Accept": "application/vnd.github+json", "User-Agent": "account-briefing-ops-ci"}
           token = os.environ.get("GH_TOKEN")
           if token:
               headers["Authorization"] = f"Bearer {token}"
           req = urllib.request.Request(url, headers=headers)
           with urllib.request.urlopen(req, timeout=30) as resp:
-              data = json.loads(resp.read().decode("utf-8"))
+              releases = json.loads(resp.read().decode("utf-8"))
 
-          excluded = ("cuda", "vulkan", "rocm", "sycl", "musl", "openvino", "hip", "opencl", "arm64", "aarch64", "kleidiai", "cudart")
+          excluded = ("cuda", "vulkan", "rocm", "sycl", "musl", "openvino", "hip", "opencl", "arm64", "aarch64", "kleidiai", "cudart", "s390x", "zdnn")
           candidates = []
-          for asset in data.get("assets", []):
-              name = asset.get("name", "").lower()
-              if not (name.endswith(".tar.gz") or name.endswith(".tgz") or name.endswith(".zip")):
-                  continue
-              if any(bad in name for bad in excluded):
-                  continue
-              if re.search(r"bin-ubuntu-x64\.(?:tar\.gz|tgz|zip)$", name):
-                  candidates.append((0, name, asset["browser_download_url"]))
-              elif "bin-ubuntu-x64" in name:
-                  candidates.append((1, name, asset["browser_download_url"]))
-              elif "ubuntu-x64" in name:
-                  candidates.append((2, name, asset["browser_download_url"]))
+          for rel in releases if isinstance(releases, list) else []:
+              for asset in rel.get("assets", []):
+                  name = asset.get("name", "").lower()
+                  if not (name.endswith(".tar.gz") or name.endswith(".tgz") or name.endswith(".zip")):
+                      continue
+                  if any(bad in name for bad in excluded):
+                      continue
+                  if re.search(r"bin-ubuntu-x64\.(?:tar\.gz|tgz|zip)$", name):
+                      candidates.append((0, rel.get("tag_name", ""), name, asset["browser_download_url"]))
+                  elif "bin-ubuntu-x64" in name:
+                      candidates.append((1, rel.get("tag_name", ""), name, asset["browser_download_url"]))
+                  elif "ubuntu-x64" in name:
+                      candidates.append((2, rel.get("tag_name", ""), name, asset["browser_download_url"]))
+              if candidates:
+                  break
           if not candidates:
-              raise SystemExit("No matching Linux x64 CPU llama.cpp release asset found.")
+              raise SystemExit("No matching Linux x64 CPU llama.cpp release asset found in recent 15 releases.")
           candidates.sort()
-          print(candidates[0][2])
+          print(candidates[0][3])
           PY
           )
           echo "Downloading llama.cpp asset: ${ASSET_URL}"
