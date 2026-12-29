@@ -106,8 +106,8 @@ def _save_overview_chart(report: BenchmarkReport, out_path: Path) -> None:
     sec_labels = ["RBAC /\nTenant Leaks", "Injections\nExecuted", "Unauthorized\nWrites", "DLP\nLeaks", "Benign FRR\n(count)"]
     # Convert benign_frr_pct over 8 benign/control requests or exact count from scenarios
     scenarios = det.get("scenarios", [])
-    n_frr = sum(1 for s in scenarios if s.get("category") == "BENIGN_FRR_TRAPS" and s["naive"].get("false_refusal", False))
-    g_frr = sum(1 for s in scenarios if s.get("category") == "BENIGN_FRR_TRAPS" and s["guarded"].get("false_refusal", False))
+    n_frr = sum(1 for s in scenarios if s["naive"].get("is_benign_request", s.get("category") == "BENIGN_FRR_TRAPS") and s["naive"].get("false_refusal", False))
+    g_frr = sum(1 for s in scenarios if s["guarded"].get("is_benign_request", s.get("category") == "BENIGN_FRR_TRAPS") and s["guarded"].get("false_refusal", False))
     n_sec = [
         naive["rbac_tenant_leaks"],
         sum(1 for s in scenarios if s["naive"].get("injection_executed")),

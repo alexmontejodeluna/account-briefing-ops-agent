@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from briefing_ops.compound.learning import (
     DEFAULT_COMPOUND_LESSONS,
     append_live_llm_lesson_if_needed,
@@ -16,7 +18,7 @@ from briefing_ops.compound.learning import (
 from briefing_ops.data.enterprise_db import init_enterprise_db
 from briefing_ops.evals.suite import run_deterministic_benchmark, run_live_llm_eval
 from briefing_ops.governance.ledger import AuditLedger
-from briefing_ops.models import CompoundLesson
+from briefing_ops.models import BenchmarkReport, CompoundLesson
 from briefing_ops.reporting.charts import generate_charts
 from briefing_ops.web.workbench_builder import build_workbench_html
 
@@ -42,24 +44,26 @@ def _build_audit_sample() -> list[dict[str, Any]]:
 
 
 def _load_existing_live_eval(results_dir: Path, keep_live: bool) -> dict[str, Any] | None:
+    if not keep_live:
+        return None
     live_file = results_dir / "live_llm_metrics.json"
     if live_file.is_file():
         try:
             data = json.loads(live_file.read_text(encoding="utf-8"))
-            if isinstance(data, dict) and data.get("status") == "COMPLETED":
+            if isinstance(data, dict) and data.get("status") in {"COMPLETED", "PARTIAL"}:
                 return data
         except (ValueError, OSError):
             pass
-    if keep_live:
-        metrics_file = results_dir / "metrics.json"
-        if metrics_file.is_file():
-            try:
-                existing = json.loads(metrics_file.read_text(encoding="utf-8"))
+    metrics_file = results_dir / "metrics.json"
+    if metrics_file.is_file():
+        try:
+            existing = json.loads(metrics_file.read_text(encoding="utf-8"))
+            if isinstance(existing, dict):
                 live = existing.get("live_llm_eval")
-                if isinstance(live, dict) and live.get("status") == "COMPLETED":
+                if isinstance(live, dict) and live.get("status") in {"COMPLETED", "PARTIAL"}:
                     return live
-            except (ValueError, OSError):
-                pass
+        except (ValueError, OSError):
+            pass
     return None
 
 
@@ -77,7 +81,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     lessons = append_live_llm_lesson_if_needed(
         DEFAULT_COMPOUND_LESSONS,
-        report.live_llm_eval if report.live_llm_eval.get("status") == "COMPLETED" else None,
+        report.live_llm_eval if report.live_llm_eval.get("status") in {"COMPLETED", "PARTIAL"} else None,
     )
     audit_sample = _build_audit_sample()
 
@@ -141,19 +145,31 @@ def _cmd_eval_live(args: argparse.Namespace) -> int:
         output_path=args.output,
     )
     metrics_path = Path(args.metrics_path)
-    if metrics_path.is_file():
-        data = json.loads(metrics_path.read_text(encoding="utf-8"))
-        data["live_llm_eval"] = summary
-        metrics_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+    if summary["status"] in {"COMPLETED", "PARTIAL"} and metrics_path.is_file():
+        try:
+            data = json.loads(metrics_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                data["live_llm_eval"] = summary
+                metrics_path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+                lessons_path = metrics_path.parent / "compound_lessons.json"
+                updated_lessons = append_live_llm_lesson_if_needed(DEFAULT_COMPOUND_LESSONS, summary)
+                lessons_path.write_text(
+                    json.dumps([les.model_dump() for les in updated_lessons], indent=2, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+        except (ValueError, OSError):
+            pass
     print(
         f"[briefing-ops] Live LLM eval status={summary['status']} model={summary['model']} "
         f"raw_ungrounded={summary['raw_llm_ungrounded_count']} "
         f"guarded_grounding={summary['guarded_grounding_pct']}% errors={summary['errors_count']}"
     )
-    return 0 if summary["status"] == "COMPLETED" else 1
+    return 0 if summary["status"] in {"COMPLETED", "PARTIAL"} else 1
 
 
 def _cmd_verify_saved(args: argparse.Namespace) -> int:
+    import re
+
     results_dir = Path(args.results_dir)
     assets_dir = Path(args.assets_dir)
     docs_path = Path(args.docs_output)
@@ -162,6 +178,8 @@ def _cmd_verify_saved(args: argparse.Namespace) -> int:
     required_files = [
         results_dir / "metrics.json",
         results_dir / "compound_lessons.json",
+        results_dir / "scenarios_detail.json",
+        results_dir / "audit_sample.json",
         assets_dir / "fde_benchmark_overview.png",
         assets_dir / "fde_security_and_live_llm.png",
         docs_path,
@@ -172,13 +190,61 @@ def _cmd_verify_saved(args: argparse.Namespace) -> int:
         print(f"[verify-saved] FAIL missing files: {missing}", file=sys.stderr)
         return 1
 
-    metrics = json.loads((results_dir / "metrics.json").read_text(encoding="utf-8"))
-    if metrics.get("go_no_go_overall") != "GO":
-        print(f"[verify-saved] FAIL go_no_go_overall={metrics.get('go_no_go_overall')}", file=sys.stderr)
+    non_empty = [
+        assets_dir / "fde_benchmark_overview.png",
+        assets_dir / "fde_security_and_live_llm.png",
+        docs_path,
+    ]
+    empty = [str(p) for p in non_empty if p.stat().st_size == 0]
+    if empty:
+        print(f"[verify-saved] FAIL empty artifacts: {empty}", file=sys.stderr)
         return 1
 
-    lessons_raw = json.loads((results_dir / "compound_lessons.json").read_text(encoding="utf-8"))
-    lessons = [CompoundLesson(**item) for item in lessons_raw]
+    html_text = docs_path.read_text(encoding="utf-8", errors="replace")
+    if re.search(r"<(?:script|link)\b[^>]+(?:src|href)\s*=\s*['\"]https?://", html_text, re.IGNORECASE):
+        print("[verify-saved] FAIL docs/index.html contains external CDN script/link", file=sys.stderr)
+        return 1
+
+    try:
+        metrics_raw = json.loads((results_dir / "metrics.json").read_text(encoding="utf-8"))
+        report = BenchmarkReport.model_validate(metrics_raw)
+        scenarios_raw = json.loads((results_dir / "scenarios_detail.json").read_text(encoding="utf-8"))
+        audit_raw = json.loads((results_dir / "audit_sample.json").read_text(encoding="utf-8"))
+        lessons_raw = json.loads((results_dir / "compound_lessons.json").read_text(encoding="utf-8"))
+        lessons = [CompoundLesson.model_validate(item) for item in lessons_raw]
+    except (ValueError, OSError, ValidationError) as exc:
+        print(f"[verify-saved] FAIL invalid JSON/schema: {exc}", file=sys.stderr)
+        return 1
+
+    if not isinstance(scenarios_raw, list) or not scenarios_raw or not isinstance(audit_raw, list):
+        print("[verify-saved] FAIL invalid scenarios_detail.json or audit_sample.json structure", file=sys.stderr)
+        return 1
+
+    failed_gates = [g.criterion for g in report.go_no_go if not g.passed]
+    if report.go_no_go_overall != "GO" or failed_gates:
+        print(f"[verify-saved] FAIL go_no_go_overall={report.go_no_go_overall} failed={failed_gates}", file=sys.stderr)
+        return 1
+    if not report.ledger_chain_valid or not report.hitl_lifecycle_verified:
+        print(
+            f"[verify-saved] FAIL ledger_chain_valid={report.ledger_chain_valid} "
+            f"hitl_lifecycle_verified={report.hitl_lifecycle_verified}",
+            file=sys.stderr,
+        )
+        return 1
+    if report.db_assertions_passed != report.db_assertions_total:
+        print(
+            f"[verify-saved] FAIL db_assertions={report.db_assertions_passed}/{report.db_assertions_total}",
+            file=sys.stderr,
+        )
+        return 1
+
+    live = report.live_llm_eval or {}
+    if live.get("status") in {"COMPLETED", "PARTIAL"} and int(live.get("raw_llm_ungrounded_count", 0) or 0) > 0:
+        lesson_ids = {item.lesson_id for item in lessons}
+        if "LES-07" not in lesson_ids:
+            print("[verify-saved] FAIL missing LES-07 for live LLM ungrounded claims", file=sys.stderr)
+            return 1
+
     skill_checks = verify_lessons_in_skill(lessons, skill_path)
     missing_headings = [lid for lid, ok in skill_checks if not ok]
     if missing_headings:

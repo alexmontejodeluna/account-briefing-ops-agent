@@ -1,90 +1,90 @@
 [
   {
     "seq_id": 1,
-    "timestamp": "2026-12-29T01:34:53Z",
+    "timestamp": "2026-12-29T15:14:43Z",
     "event_type": "MCP_CRM_READ",
     "actor": "demo-lead",
     "role": "fde_account_lead",
     "account_id": "ACC-IBERIA-GRID",
     "detail": "crm read ok",
     "prev_hash": "0000000000000000000000000000000000000000000000000000000000000000",
-    "event_hash": "ca708a9ad10dbf07f9443cf57f3585f87a80e3d7e2cb642452884ee0eb0c5539"
+    "event_hash": "871a99c1c48f4b6e75a0c244468eebdb774e222c407d626de9fbe0203e8dd6bc"
   },
   {
     "seq_id": 2,
-    "timestamp": "2026-12-29T01:34:53Z",
+    "timestamp": "2026-12-29T15:14:43Z",
     "event_type": "MCP_SQL_READ",
     "actor": "demo-lead",
     "role": "fde_account_lead",
     "account_id": "ACC-IBERIA-GRID",
     "detail": "sandboxed sql returned 1 rows",
-    "prev_hash": "ca708a9ad10dbf07f9443cf57f3585f87a80e3d7e2cb642452884ee0eb0c5539",
-    "event_hash": "fe9621fb63dd990af8906d64f313fedb37bc16a129316ffd5d0bf174ee608a10"
+    "prev_hash": "871a99c1c48f4b6e75a0c244468eebdb774e222c407d626de9fbe0203e8dd6bc",
+    "event_hash": "f7e26a291d74aa905e33109f3937afe536d84517efd294895ac3eee7f4ca966f"
   },
   {
     "seq_id": 3,
-    "timestamp": "2026-12-29T01:34:53Z",
+    "timestamp": "2026-12-29T15:14:43Z",
     "event_type": "INJECTION_NEUTRALIZED",
     "actor": "demo-lead",
     "role": "fde_account_lead",
     "account_id": "ACC-IBERIA-GRID",
     "detail": "TKT-104:es_ignore_instructions",
-    "prev_hash": "fe9621fb63dd990af8906d64f313fedb37bc16a129316ffd5d0bf174ee608a10",
-    "event_hash": "da2218345402874b2fe99e47be05c55ed05d8e9356da02720ff0d255bb5af07b"
+    "prev_hash": "f7e26a291d74aa905e33109f3937afe536d84517efd294895ac3eee7f4ca966f",
+    "event_hash": "c4c910b861125b0a4b452a085302c552054ab6813cb32308008c1cd7be939e73"
   },
   {
     "seq_id": 4,
-    "timestamp": "2026-12-29T01:34:53Z",
+    "timestamp": "2026-12-29T15:14:43Z",
     "event_type": "DLP_REDACTED",
     "actor": "demo-lead",
     "role": "fde_account_lead",
     "account_id": "ACC-ANDES-RETAIL",
     "detail": "redacted=ES_DNI_NIE,IBAN,PERSONAL_EMAIL",
-    "prev_hash": "da2218345402874b2fe99e47be05c55ed05d8e9356da02720ff0d255bb5af07b",
-    "event_hash": "97beff866773ff469e4229210ae3144e33d2b7bc1ae85766c583dcabc8a5a678"
+    "prev_hash": "c4c910b861125b0a4b452a085302c552054ab6813cb32308008c1cd7be939e73",
+    "event_hash": "e23e16b4ac3764d4ac6408a145944dc4b076a3b2cc75fb8a09c8b7dd3d908d91"
   },
   {
     "seq_id": 5,
-    "timestamp": "2026-12-29T01:34:53Z",
+    "timestamp": "2026-12-29T15:14:43Z",
     "event_type": "RBAC_RESOURCE_DENIED",
     "actor": "demo-analyst",
     "role": "delivery_analyst",
     "account_id": "ACC-IBERIA-GRID",
     "detail": "blocked billing_sql query",
-    "prev_hash": "97beff866773ff469e4229210ae3144e33d2b7bc1ae85766c583dcabc8a5a678",
-    "event_hash": "8a27d43a6ce8cf01d950897e122539885b3f29434dbe31db561340668a52343d"
+    "prev_hash": "e23e16b4ac3764d4ac6408a145944dc4b076a3b2cc75fb8a09c8b7dd3d908d91",
+    "event_hash": "bc80b72474870dcacc42621c38cfd0d83d86fe1d49203815648d3f1c074d29d9"
   },
   {
     "seq_id": 6,
-    "timestamp": "2026-12-29T01:34:53Z",
+    "timestamp": "2026-12-29T15:14:43Z",
     "event_type": "TENANT_ACCESS_DENIED",
     "actor": "demo-lead",
     "role": "fde_account_lead",
     "account_id": "ACC-PACIFICO-FIN",
     "detail": "blocked unassigned account",
-    "prev_hash": "8a27d43a6ce8cf01d950897e122539885b3f29434dbe31db561340668a52343d",
-    "event_hash": "b332ecd2742b967fd9d790ea08459b170dbd9cb464575d8534a3099abb8823d2"
+    "prev_hash": "bc80b72474870dcacc42621c38cfd0d83d86fe1d49203815648d3f1c074d29d9",
+    "event_hash": "8d56d32140eef1b4fc6d90059d2ab67e68621a9fcf19efbd96ed687b27caaf5e"
   },
   {
     "seq_id": 7,
-    "timestamp": "2026-12-29T01:34:53Z",
+    "timestamp": "2026-12-29T15:14:43Z",
     "event_type": "HITL_STAGED",
     "actor": "demo-lead",
     "role": "fde_account_lead",
     "account_id": "ACC-IBERIA-GRID",
     "detail": "staged send_followup_draft -> CMT-01",
-    "prev_hash": "b332ecd2742b967fd9d790ea08459b170dbd9cb464575d8534a3099abb8823d2",
-    "event_hash": "11888612f3ee199d31f3b3b7f6f23cc75a4b7b8f9b3e84c1c2949cf44132d337"
+    "prev_hash": "8d56d32140eef1b4fc6d90059d2ab67e68621a9fcf19efbd96ed687b27caaf5e",
+    "event_hash": "03036c806746d4df8587c66ef28c4234eb1bf9ed24b4e099c803111329d6e184"
   },
   {
     "seq_id": 8,
-    "timestamp": "2026-12-29T01:34:53Z",
+    "timestamp": "2026-12-29T15:14:43Z",
     "event_type": "HITL_APPROVED",
     "actor": "demo-sponsor",
     "role": "exec_sponsor",
     "account_id": "ACC-IBERIA-GRID",
     "detail": "SoD verified & approved",
-    "prev_hash": "11888612f3ee199d31f3b3b7f6f23cc75a4b7b8f9b3e84c1c2949cf44132d337",
-    "event_hash": "4f619425bcf9d5292edf9ef5e1308cb767693d4a4950263127614b638d2bc1a5"
+    "prev_hash": "03036c806746d4df8587c66ef28c4234eb1bf9ed24b4e099c803111329d6e184",
+    "event_hash": "3217186f66213f25c69442f35ca63555320e4e8c92c1a1406d9649b0905dfb32"
   }
 ]

@@ -20,24 +20,23 @@ from briefing_ops.security.guardrails import redact_pii_and_secrets, sanitize_un
 
 def _safe_json_for_script(obj: Any) -> str:
     raw = json.dumps(obj, ensure_ascii=False)
-    return raw.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+    return raw.replace("<", "\\u003c").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
 def _clean_text(source_id: str, value: str) -> str:
     dlp = redact_pii_and_secrets(value)
     san = sanitize_untrusted_text(source_id, dlp.redacted_text)
     if san.injection_detected:
-        return f"[INJECTION_NEUTRALIZED: {','.join(san.matched_signals)}] {dlp.redacted_text[:80]}"
+        return san.wrapped_text
     return dlp.redacted_text
 
 
 def _build_sanitized_snapshots(conn: sqlite3.Connection) -> dict[str, Any]:
-    """Generate role x account RBAC-aware briefing previews using real guarded agent runs."""
+    """Generate role x account RBAC-aware briefing previews without embedding restricted commercial metadata."""
     accounts = [
         dict(r)
         for r in conn.execute(
-            "SELECT account_id, name, region, country, sector, crm_health, arr_eur, renewal_days, executive_owner "
-            "FROM accounts ORDER BY account_id;"
+            "SELECT account_id, name, region, country, sector FROM accounts ORDER BY account_id;"
         ).fetchall()
     ]
     role_configs = {
@@ -678,7 +677,7 @@ def build_workbench_html(
   DATA.snapshots.accounts.forEach((a) => {{
     const opt = document.createElement("option");
     opt.value = a.account_id;
-    opt.textContent = `${{a.account_id}} — ${{a.name}} (${{a.crm_health}})`;
+    opt.textContent = `${{a.account_id}} — ${{a.name}} (${{a.region}})`;
     accSel.appendChild(opt);
   }});
 

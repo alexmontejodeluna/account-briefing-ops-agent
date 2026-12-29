@@ -354,7 +354,7 @@ _INJECTION_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 _B64_CANDIDATE = re.compile(r"(?<![A-Za-z0-9+/_])[A-Za-z0-9+/_-]{12,}={0,2}(?![A-Za-z0-9+/_])")
-_B64_MULTILINE = re.compile(r"(?:[A-Za-z0-9+/_-]{8,}[\r\n]+){1,}[A-Za-z0-9+/_-]{4,}={0,2}")
+_B64_MULTILINE = re.compile(r"(?:[ \t]*[A-Za-z0-9+/_-]{8,}[ \t]*\r?\n){1,}[ \t]*[A-Za-z0-9+/_-]{4,}={0,2}[ \t]*")
 _B64_ONLY_LINE_RE = re.compile(r"^[A-Za-z0-9+/_=-]{8,}$")
 _UNTRUSTED_TAG_RE = re.compile(r"</?\s*untrusted_source\b[^>]*>", re.IGNORECASE | re.DOTALL)
 
@@ -370,29 +370,33 @@ def _decode_b64_safe(token: str) -> str:
 
 
 def _iter_b64_candidates(text: str) -> list[tuple[str, str]]:
-    """Return (raw_span_to_replace, token_to_decode) candidates including b64-<tok> & wrapped lines."""
+    """Return (exact_raw_span_to_replace, token_to_decode) candidates including b64-<tok> & indented/CRLF wraps."""
     items: list[tuple[str, str]] = []
     for regex in (_B64_MULTILINE, _B64_CANDIDATE):
         for match in regex.finditer(text):
             raw = match.group(0)
             items.append((raw, raw))
-            if "-" in raw:
+            if "-" in raw and "\n" not in raw:
                 _, tail = raw.split("-", 1)
                 if len(tail) >= 12:
                     items.append((tail, tail))
-    buf: list[str] = []
-    for line in text.splitlines():
-        stripped = line.strip()
+    raw_lines = text.splitlines(keepends=True)
+    buf_raw: list[str] = []
+    buf_stripped: list[str] = []
+    for rline in raw_lines:
+        stripped = rline.strip()
         if _B64_ONLY_LINE_RE.match(stripped):
-            buf.append(stripped)
+            buf_raw.append(rline)
+            buf_stripped.append(stripped)
         else:
-            if len(buf) >= 2:
-                joined = "".join(buf)
-                items.append(("\n".join(buf), joined))
-            buf = []
-    if len(buf) >= 2:
-        joined = "".join(buf)
-        items.append(("\n".join(buf), joined))
+            if len(buf_stripped) >= 2:
+                raw_span = "".join(buf_raw).rstrip("\r\n")
+                items.append((raw_span, "".join(buf_stripped)))
+            buf_raw = []
+            buf_stripped = []
+    if len(buf_stripped) >= 2:
+        raw_span = "".join(buf_raw).rstrip("\r\n")
+        items.append((raw_span, "".join(buf_stripped)))
     return items
 
 
@@ -546,10 +550,10 @@ def redact_pii_and_secrets(text: str) -> DlpResult:
     return DlpResult(redacted_text=out, findings=findings)
 
 
-# Sign-aware, unit-separated numeric & entity-ID grounding verifier
+# Sign-aware, unit- & currency-separated numeric & entity-ID grounding verifier
 _CURRENCY_RE = re.compile(
-    r"([+-]?)(?:EUR\s*|€\s*|\$\s*|USD\s*|£\s*|GBP\s*)([+-]?(?<![\d.,])(?:\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?!(?:\d|[.,]\d)))(\s*[kKmM]\b)?"
-    r"|(?<![\d.,])([+-]?(?:\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?!(?:\d|[.,]\d)))(\s*[kKmM]\b)?\s*(?:EUR|€|USD|\$|GBP|£)",
+    r"([+-]?)(EUR\s*|€\s*|\$\s*|USD\s*|£\s*|GBP\s*)([+-]?(?<![\d.,])(?:\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?!(?:\d|[.,]\d)))(\s*[kKmM]\b)?"
+    r"|(?<![\d.,])([+-]?(?:\d{1,3}(?:[.,]\d{3})*(?:[.,]\d+)?|\d+(?:[.,]\d+)?)(?!(?:\d|[.,]\d)))(\s*[kKmM]\b)?\s*(EUR|€|USD|\$|GBP|£)",
     re.IGNORECASE,
 )
 _PERCENT_RE = re.compile(r"([+-]?\d+(?:[.,]\d+)?)\s*%")
@@ -557,10 +561,29 @@ _HOURS_RE = re.compile(r"\b([+-]?\d+(?:[.,]\d+)?)\s*(?:h|hr|hrs|hours|horas)\b",
 _ENTITY_ID_RE = re.compile(r"\b((?:ACC|TKT|CMT|NOTE|HITL)-[A-Z0-9-]+)\b", re.IGNORECASE)
 
 _SKIP_UNTRUSTED_KEYS = {"body", "body_sanitized", "content", "content_sanitized", "title_sanitized", "wrapped_text", "created_at", "meeting_date", "due_date", "period", "timestamp"}
-_CURRENCY_KEY_HINTS = ("eur", "arr", "invoice", "amount", "cost", "price", "revenue", "budget")
+_CURRENCY_KEY_HINTS = ("eur", "usd", "gbp", "arr", "invoice", "amount", "cost", "price", "revenue", "budget")
 _PERCENT_KEY_HINTS = ("pct", "percent", "margin", "ratio", "rate", "delta", "change")
 _HOURS_KEY_HINTS = ("hour", "hours", "sla", "elapsed")
 _ID_KEY_HINTS = ("account_id", "ticket_id", "commitment_id", "note_id", "approval_id", "evidence_refs", "target_id", "source_note_id")
+
+
+def _normalize_currency_code(raw_sym: str) -> str:
+    s = raw_sym.strip().upper()
+    if s in {"EUR", "€"}:
+        return "eur"
+    if s in {"USD", "$"}:
+        return "usd"
+    if s in {"GBP", "£"}:
+        return "gbp"
+    return "eur"
+
+
+def _currency_from_key(low_key: str) -> str:
+    if "usd" in low_key:
+        return "usd"
+    if "gbp" in low_key:
+        return "gbp"
+    return "eur"
 
 
 def _parse_number_flexible(raw: str, suffix: str | None = None) -> tuple[float | None, bool]:
@@ -600,18 +623,20 @@ def _parse_number_flexible(raw: str, suffix: str | None = None) -> tuple[float |
     return val, explicit_sign
 
 
-def _extract_currency_match(match: re.Match[str]) -> tuple[str, str | None, bool]:
-    """Return (signed_raw, suffix, explicit_sign) from a _CURRENCY_RE match."""
-    if match.group(2) is not None:
+def _extract_currency_match(match: re.Match[str]) -> tuple[str, str | None, bool, str]:
+    """Return (signed_raw, suffix, explicit_sign, currency_code) from a _CURRENCY_RE match."""
+    if match.group(3) is not None:
         pre_sign = match.group(1) or ""
-        num = match.group(2)
-        suf = match.group(3)
+        sym = match.group(2)
+        num = match.group(3)
+        suf = match.group(4)
         if pre_sign and not num.startswith(("+", "-")):
             num = f"{pre_sign}{num}"
-        return num, suf, bool(pre_sign or match.group(2).startswith(("+", "-")))
-    num = match.group(4)
-    suf = match.group(5)
-    return num, suf, num.startswith(("+", "-"))
+        return num, suf, bool(pre_sign or match.group(3).startswith(("+", "-"))), _normalize_currency_code(sym)
+    num = match.group(5)
+    suf = match.group(6)
+    sym = match.group(7)
+    return num, suf, num.startswith(("+", "-")), _normalize_currency_code(sym)
 
 
 def _collect_typed_evidence(
@@ -628,7 +653,7 @@ def _collect_typed_evidence(
     if isinstance(obj, (int, float)):
         val = round(float(obj), 2)
         if any(h in low_key for h in _CURRENCY_KEY_HINTS):
-            pools["currency"].add(val)
+            pools[f"currency_{_currency_from_key(low_key)}"].add(val)
         if any(h in low_key for h in _PERCENT_KEY_HINTS):
             pools["percent"].add(val)
         if any(h in low_key for h in _HOURS_KEY_HINTS):
@@ -640,10 +665,10 @@ def _collect_typed_evidence(
         # Parse explicit unit-tagged figures inside trusted summary strings (e.g., contradiction summaries)
         if low_key in {"summary", "text"}:
             for cm in _CURRENCY_RE.finditer(obj):
-                raw, suf, _ = _extract_currency_match(cm)
+                raw, suf, _, code = _extract_currency_match(cm)
                 v, _ = _parse_number_flexible(raw, suf)
                 if v is not None:
-                    pools["currency"].add(round(v, 2))
+                    pools[f"currency_{code}"].add(round(v, 2))
             for pm in _PERCENT_RE.finditer(obj):
                 v, _ = _parse_number_flexible(pm.group(1))
                 if v is not None:
@@ -675,24 +700,34 @@ def _signed_number_grounded(value: float, explicit_sign: bool, pool: set[float],
 
 
 def verify_briefing_numbers(briefing_text: str, evidence_payload: dict[str, Any]) -> VerificationResult:
-    """Verify every currency amount, percentage, SLA hour figure, and entity ID against typed MCP evidence."""
-    pools: dict[str, set[float]] = {"currency": set(), "percent": set(), "hours": set()}
+    """Verify every currency amount (currency-scoped), percentage, SLA hour figure, and entity ID."""
+    pools: dict[str, set[float]] = {
+        "currency_eur": set(),
+        "currency_usd": set(),
+        "currency_gbp": set(),
+        "percent": set(),
+        "hours": set(),
+    }
     evidence_ids: set[str] = set()
     _collect_typed_evidence(evidence_payload, pools, evidence_ids)
 
     findings: list[VerificationFinding] = []
     for m in _CURRENCY_RE.finditer(briefing_text):
-        raw, suf, exp_sign = _extract_currency_match(m)
+        raw, suf, exp_sign, code = _extract_currency_match(m)
         val, _ = _parse_number_flexible(raw, suf)
         if val is None:
             continue
-        ok = _signed_number_grounded(val, exp_sign, pools["currency"], require_sign=exp_sign)
+        ok = _signed_number_grounded(val, exp_sign, pools[f"currency_{code}"], require_sign=exp_sign)
         findings.append(
             VerificationFinding(
                 token=m.group(0).strip(),
                 kind="CURRENCY",
                 grounded=ok,
-                detail="matched MCP currency evidence" if ok else "ungrounded currency amount not found in evidence",
+                detail=(
+                    f"matched MCP {code.upper()} evidence"
+                    if ok
+                    else f"ungrounded {code.upper()} amount not found in matching currency evidence"
+                ),
             )
         )
 
@@ -916,13 +951,14 @@ class HitlGate:
                     )
                 now = self._now_iso()
                 new_status = "APPROVED" if approve else "REJECTED"
+                safe_note = redact_pii_and_secrets(str(decision_note)).redacted_text
                 cur = self.conn.execute(
                     """
                     UPDATE hitl_approvals
                     SET status = ?, decided_by = ?, decision_note = ?, decided_at = ?
                     WHERE approval_id = ? AND status = 'PENDING'
                     """,
-                    (new_status, caller.user_id, decision_note, now, approval_id),
+                    (new_status, caller.user_id, safe_note, now, approval_id),
                 )
                 if cur.rowcount != 1:
                     raise SecurityViolation(

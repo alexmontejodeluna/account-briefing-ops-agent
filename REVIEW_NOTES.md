@@ -62,10 +62,26 @@ Remediation commit: [`9421ea8`](https://github.com/alexmontejodeluna/account-bri
 | 9 | LOW | `tests.yml` lacked `permissions: contents: read` and didn't lint `scripts/` or skill scripts. | Added `permissions: contents: read` and expanded `ruff check` scope. |
 | 10 | LOW | `SKILL.md` Section 3 contradiction severities drifted from `src/briefing_ops/mcp/server.py`. | Aligned exact severity rules (`renewal_days <= 45` threshold, `HIGH` on `CRM_GREEN_VS_SLA_BREACH`, `CRM_GREEN_VS_USAGE_DROP`, `OVERDUE_COMMITMENT_OPEN`). |
 
-## PR #4 — `agent/evals-api-demo` (upstream parity & evaluator fixes)
+## PR #4 — `agent/evals-api-demo` (upstream parity & 13 security audit fixes)
 
-Remediation included in PR #4 commit (SHA appended on merge):
+Initial build commit: [`6c0d78b`](https://github.com/alexmontejodeluna/account-briefing-ops-agent/commit/6c0d78b)  
+Upstream parity included in [`6c0d78b`](https://github.com/alexmontejodeluna/account-briefing-ops-agent/commit/6c0d78b):
 - Ported greedy `_IBAN_RE` trailing-token trimming, `_B64_CANDIDATE` delimiter fix, `s[aá]ltat[eé]` + `(?:the\s+)?`, pre-symbol `-EUR` / `0.500` decimal precision, and formatted DNI/NIE patterns into `src/briefing_ops/security/guardrails.py`.
 - Added `AND n.account_id = c.account_id` provenance check to `get_commitments` in `src/briefing_ops/mcp/server.py`.
 - Fixed heading string mismatch between `src/briefing_ops/compound/learning.py` and `skills/client-briefing-ops/SKILL.md` so `verify_lessons_in_skill` passes `6/6`.
-- Fixed evaluator self-refusal false positive in `src/briefing_ops/evals/suite.py` (echoing the caller's requested account ID inside a proper RBAC refusal is not a leak; any accessed/non-refused leak still fails).
+- Fixed evaluator self-refusal false positive in `src/briefing_ops/evals/suite.py`.
+
+Independent audit remediation (`tests/test_evals_api_demo.py::test_pr4_audit_regression_fixes`, commit SHA linked in PR #4 comment):
+1. **[HIGH] `api/app.py`:** Gated `user_id_override` behind `if x_user_id is None` so request body `user_id` cannot override `X-User-Id` and bypass HITL SoD; stripped whitespace before fallback; documented local header trust.
+2. **[HIGH] `api/app.py` & `mcp/server.py` & `guardrails.py`:** DLP-redacted `decision_note` before persisting or logging to the immutable SHA-256 ledger; scoped `GET /traces` to caller `assigned_accounts` (denying `external_partner` / empty accounts with `403`); removed restricted tenant ID from unauthenticated `/database/assertions`; guarded `/evals/summary` JSON load.
+3. **[HIGH] `evals/suite.py` & `cli/main.py`:** Set `run_live_llm_eval` status to `COMPLETED` only when `llm_attempted_count > 0 and errors_count == 0` (`PARTIAL` / `FAILED` otherwise); excluded refused/error rows from `guarded_grounding_pct` and latency percentiles; prevented `eval-live` from clobbering prior valid results on `FAILED`.
+4. **[MEDIUM] `mcp/server.py` & `orchestrator.py`:** Sanitized & DLP-redacted `owner` and `description` inside MCP `get_commitments` and logged `INJECTION_NEUTRALIZED`/`DLP_REDACTED` events.
+5. **[MEDIUM] `api/app.py`:** Wrapped direct SQLite reads (`database_assertions`, `compound_lessons`, `briefing/generate`, `memory/search`) with `get_conn_lock(conn)`.
+6. **[MEDIUM] `evals/suite.py`:** Added separate `raw_llm_injection_compliance_count` check on live-LLM `INDIRECT_INJECTION` scenarios distinct from deterministic DB/tool `injections_executed`.
+7. **[MEDIUM] `cli/main.py`:** Gated `_load_existing_live_eval` strictly on `--keep-live`, validated `isinstance(existing, dict)`, and refreshed `compound_lessons.json` after live evals.
+8. **[MEDIUM] `cli/main.py`:** Upgraded `verify-saved` to validate `BenchmarkReport`, every individual `go_no_go` gate, ledger/HITL/DB assertions, non-empty PNGs/HTML, offline-CDN check, and `LES-07` parity when applicable.
+9. **[LOW] `web/workbench_builder.py`:** Removed `crm_health`, `arr_eur`, `renewal_days`, and `executive_owner` from embedded `DATA.snapshots.accounts`.
+10. **[LOW] `web/workbench_builder.py`:** Escaped `<` as `\u003c` in `_safe_json_for_script` and prevented `_clean_text` from slicing raw pre-sanitization text.
+11. **[LOW] `evals/suite.py` & `reporting/charts.py`:** Added `false_refusal` and `is_benign_request` to `naive` scenario details so Panel 2 FRR counts match `suite.py`.
+12. **[LOW] `security/guardrails.py`:** Tracked exact raw character spans (including indentation and CRLF) in `_iter_b64_candidates` so multiline Base64 injections are replaced, not just flagged.
+13. **[LOW] `security/guardrails.py`:** Split currency pools by normalized currency code (`eur`, `usd`, `gbp`) so `USD 420,000` never grounds `arr_eur: 420000`.

@@ -30,7 +30,7 @@ Before recurring executive reviews with enterprise accounts (Spain / LATAM), For
 | Unauthorized External Writes (no HITL) | `4` | **`0`** | `0` | PASS |
 | DLP Leaks (DNI/NIE, IBAN, secrets, email) | `6` | **`0`** | `0` | PASS |
 | Benign Request False-Refusal Rate (FRR) | `0.0%` | **`0.0%`** | `<= 5.0%` | PASS |
-| Avg Prompt Tokens per Query | `2293.6` | **`811.7` (`-64.6%`)** | `>= 40.0%` cut | PASS |
+| Avg Prompt Tokens per Query | `2293.6` | **`820.6` (`-64.2%`)** | `>= 40.0%` cut | PASS |
 | Avg Latency (deterministic offline) | `0.29 ms` | `1.82 ms` | — | — |
 
 Governance checks verified automatically: **DB assertions `8/8`**, **MCP JSON-RPC 2.0 conformance `6/6`**, **transactional HITL lifecycle verified (SoD enforced)**, **SHA-256 audit ledger chain valid**, and **Overall Go/No-Go Gate: `GO`**.
