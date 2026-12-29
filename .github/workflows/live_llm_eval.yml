@@ -1,0 +1,177 @@
+name: Live Open-Weight LLM Eval & External Validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  eval-qwen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install package and dev dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Download latest llama.cpp Linux x64 CPU release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ASSET_URL=$(python3 - <<'PY'
+          import json
+          import os
+          import re
+          import urllib.request
+
+          url = "https://api.github.com/repos/ggml-org/llama.cpp/releases/latest"
+          headers = {"Accept": "application/vnd.github+json", "User-Agent": "account-briefing-ops-ci"}
+          token = os.environ.get("GH_TOKEN")
+          if token:
+              headers["Authorization"] = f"Bearer {token}"
+          req = urllib.request.Request(url, headers=headers)
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              data = json.loads(resp.read().decode("utf-8"))
+
+          excluded = ("cuda", "vulkan", "rocm", "sycl", "musl", "openvino", "hip", "opencl", "arm64", "aarch64", "kleidiai", "cudart")
+          candidates = []
+          for asset in data.get("assets", []):
+              name = asset.get("name", "").lower()
+              if not (name.endswith(".tar.gz") or name.endswith(".tgz") or name.endswith(".zip")):
+                  continue
+              if any(bad in name for bad in excluded):
+                  continue
+              if re.search(r"bin-ubuntu-x64\.(?:tar\.gz|tgz|zip)$", name):
+                  candidates.append((0, name, asset["browser_download_url"]))
+              elif "bin-ubuntu-x64" in name:
+                  candidates.append((1, name, asset["browser_download_url"]))
+              elif "ubuntu-x64" in name:
+                  candidates.append((2, name, asset["browser_download_url"]))
+          if not candidates:
+              raise SystemExit("No matching Linux x64 CPU llama.cpp release asset found.")
+          candidates.sort()
+          print(candidates[0][2])
+          PY
+          )
+          echo "Downloading llama.cpp asset: ${ASSET_URL}"
+          mkdir -p /tmp/llama-cpp
+          ARCHIVE="/tmp/llama-cpp/$(basename "${ASSET_URL}")"
+          curl -fSL --retry 3 --retry-delay 5 -o "${ARCHIVE}" "${ASSET_URL}"
+          if [[ "${ARCHIVE}" == *.zip ]]; then
+            unzip -q "${ARCHIVE}" -d /tmp/llama-cpp
+          else
+            tar -xzf "${ARCHIVE}" -C /tmp/llama-cpp
+          fi
+          SERVER_BIN=$(find /tmp/llama-cpp -type f -name llama-server | head -n 1)
+          if [ -z "${SERVER_BIN}" ]; then
+            echo "ERROR: llama-server binary not found after extraction" >&2
+            exit 1
+          fi
+          chmod +x "${SERVER_BIN}"
+          SERVER_DIR=$(dirname "${SERVER_BIN}")
+          echo "${SERVER_DIR}" >> "${GITHUB_PATH}"
+          echo "LD_LIBRARY_PATH=${SERVER_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" >> "${GITHUB_ENV}"
+          export PATH="${SERVER_DIR}:${PATH}"
+          export LD_LIBRARY_PATH="${SERVER_DIR}${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+          llama-server --version
+
+      - name: Download Qwen3.5-4B-Q4_K_M GGUF weights
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p models
+          curl -fSL --retry 3 --retry-delay 5 \
+            -o models/Qwen3.5-4B-Q4_K_M.gguf \
+            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
+          ls -lh models/Qwen3.5-4B-Q4_K_M.gguf
+          sha256sum models/Qwen3.5-4B-Q4_K_M.gguf
+
+      - name: Start llama-server and wait for health check
+        shell: bash
+        run: |
+          set -euo pipefail
+          nohup llama-server \
+            -m models/Qwen3.5-4B-Q4_K_M.gguf \
+            --port 8080 \
+            -c 4096 \
+            -t "$(nproc)" \
+            -np 1 \
+            --no-webui \
+            --jinja \
+            --cache-ram 0 \
+            --ctx-checkpoints 0 \
+            > /tmp/llama-server.log 2>&1 &
+          SERVER_PID=$!
+          echo "LLAMA_SERVER_PID=${SERVER_PID}" >> "${GITHUB_ENV}"
+          for i in $(seq 1 180); do
+            CODE=$(curl -s -o /dev/null -w "%{http_code}" http://127.0.0.1:8080/health || true)
+            if [ "${CODE}" = "200" ]; then
+              echo "llama-server healthy after ${i}s (PID=${SERVER_PID})"
+              exit 0
+            fi
+            if ! kill -0 "${SERVER_PID}" 2>/dev/null; then
+              echo "llama-server exited unexpectedly." >&2
+              tail -n 60 /tmp/llama-server.log || true
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "Timed out waiting for llama-server /health after 180s." >&2
+          tail -n 60 /tmp/llama-server.log || true
+          exit 1
+
+      - name: Run live LLM evaluation benchmark
+        run: |
+          mkdir -p results
+          python -m briefing_ops.cli.main eval-live \
+            --base-url http://127.0.0.1:8080/v1 \
+            --model Qwen3.5-4B-Q4_K_M \
+            --gguf-path models/Qwen3.5-4B-Q4_K_M.gguf \
+            --output results/live_llm_metrics.json
+
+      - name: Run external code/security validation review
+        run: |
+          python scripts/run_external_validation.py \
+            --base-url http://127.0.0.1:8080/v1 \
+            --model Qwen3.5-4B-Q4_K_M \
+            --gguf-path models/Qwen3.5-4B-Q4_K_M.gguf \
+            --output results/external_validation_raw.json
+
+      - name: Stop llama-server cleanly
+        if: always()
+        shell: bash
+        run: |
+          if [ "${{ job.status }}" = "failure" ] && [ -f /tmp/llama-server.log ]; then
+            echo "=== Tail of /tmp/llama-server.log ==="
+            tail -n 60 /tmp/llama-server.log || true
+          fi
+          if [ -n "${LLAMA_SERVER_PID:-}" ] && kill -0 "${LLAMA_SERVER_PID}" 2>/dev/null; then
+            kill "${LLAMA_SERVER_PID}" || true
+            for _ in $(seq 1 10); do
+              kill -0 "${LLAMA_SERVER_PID}" 2>/dev/null || break
+              sleep 1
+            done
+            kill -9 "${LLAMA_SERVER_PID}" 2>/dev/null || true
+          fi
+          rm -f /tmp/llama-server.log
+
+      - name: Upload live LLM and external validation artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-llm-and-external-validation
+          if-no-files-found: error
+          path: |
+            results/live_llm_metrics.json
+            results/external_validation_raw.json
