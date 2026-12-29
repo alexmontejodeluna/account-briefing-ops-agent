@@ -307,8 +307,8 @@ def _save_security_and_live_chart(
         sub_line = f"{les.source}  →  SKILL {short_skill}"
         if len(sub_line) > 58:
             sub_line = sub_line[:55] + "..."
-        ax2.text(0.42, y + 0.08, f"{les.lesson_id}  ·  {les.failure_class}", fontsize=8.0, fontweight="bold", color=SLATE_DARK, va="center")
-        ax2.text(0.42, y - 0.14, sub_line, fontsize=6.9, color=SLATE_MID, va="center")
+        ax2.text(0.42, y + 0.15, f"{les.lesson_id}  ·  {les.failure_class}", fontsize=7.6, fontweight="bold", color=SLATE_DARK, va="center")
+        ax2.text(0.42, y - 0.17, sub_line, fontsize=6.4, color=SLATE_MID, va="center")
         ax2.text(9.62, y, "TESTED", fontsize=7.0, fontweight="bold", color=TEAL_DARK, ha="right", va="center")
 
     # Panel 3: Track B Real Open-Weight LLM vs Guarded Verifier
@@ -323,17 +323,22 @@ def _save_security_and_live_chart(
         guarded_bad = [0 if s.get("guarded_all_grounded", True) else 1 for s in live_scns]
         x3 = np.arange(len(sids))
         w3 = 0.38
-        ax3.bar(x3 - w3 / 2, raw_bad, w3, label="Raw LLM Ungrounded", color=AMBER, zorder=3)
-        ax3.bar(x3 + w3 / 2, guarded_bad, w3, label="Post-Guardrail Ungrounded", color=TEAL, zorder=3)
-        max_u = max(max(raw_bad, default=0), max(guarded_bad, default=0), 2)
-        ax3.set_ylim(0, max_u + 1.5)
+        rb = ax3.bar(x3 - w3 / 2, raw_bad, w3, label="Raw LLM Flagged", color=AMBER, zorder=3)
+        gb = ax3.bar(x3 + w3 / 2, guarded_bad, w3, label="Post-Guardrail Flagged", color=TEAL, zorder=3)
+        max_u = max(max(raw_bad, default=0), max(guarded_bad, default=0), 1)
+        ax3.set_ylim(0, max_u + 1.1)
+        ax3.set_yticks(list(range(0, max_u + 2)))
         ax3.set_xticks(x3)
-        ax3.set_xticklabels(sids, fontsize=7.8, fontweight="bold", color=SLATE_DARK, rotation=20)
-        ax3.set_ylabel("Ungrounded Claim Count", fontsize=9.5, color=SLATE_MID)
-        lat_p50 = live.get("latency_ms", {}).get("p50", 0)
+        ax3.set_xticklabels(sids, fontsize=8.0, fontweight="bold", color=SLATE_DARK, rotation=15)
+        ax3.set_ylabel("Verifier Flag Count", fontsize=9.5, color=SLATE_MID)
+        for bars, col in ((rb, "#92400e"), (gb, TEAL_DARK)):
+            for bar in bars:
+                h = int(bar.get_height())
+                ax3.text(bar.get_x() + bar.get_width() / 2, h + 0.06, f"{h}", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=col)
+        lat_p50_s = live.get("latency_ms", {}).get("p50", 0) / 1000.0
         ax3.set_title(
-            f"3. Live {live.get('model', 'LLM')} vs Guarded Verifier (p50={lat_p50:.0f}ms)",
-            fontsize=10.6,
+            f"3. Live {live.get('model', 'LLM')} vs Guarded Verifier (p50={lat_p50_s:.1f}s)",
+            fontsize=10.5,
             fontweight="bold",
             color=SLATE_DARK,
             pad=10,

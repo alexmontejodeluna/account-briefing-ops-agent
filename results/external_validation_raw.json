@@ -1,0 +1,141 @@
+{
+  "model": "Qwen3.5-4B-Q4_K_M",
+  "provider": "Alibaba / Qwen",
+  "gguf_sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+  "timestamp_utc": "2026-12-29T15:30:33Z",
+  "reviews": [
+    {
+      "file": "src/briefing_ops/security/guardrails.py",
+      "latency_ms": 46566.26,
+      "prompt_tokens": 604,
+      "completion_tokens": 256,
+      "raw_response": "{\n  \"verdict\": \"CHANGES_REQUESTED\",\n  \"findings\": [\n    \"RBAC enforcement logic is incomplete (truncated definition)\",\n    \"SQL sandboxing implementation not visible in snippet\",\n    \"Prompt-injection sanitization logic not visible in snippet\",\n    \"DLP checksum verification logic not visible in snippet\",\n    \"Signed numeric grounding implementation not visible in snippet\",\n    \"No explicit error handling for database connection failures\"\n  ],\n  \"required_changes\": [\n    \"Complete the truncated ROLE_PERMISSIONS dictionary definition\",\n    \"Implement or reference the SQL sandboxing mechanism\",\n    \"Implement or reference the prompt-injection sanitization logic\",\n    \"Implement or reference the DLP checksum verification logic\",\n    \"Implement or reference the signed numeric grounding logic\",\n    \"Add explicit error handling for database operations\"\n  ],\n  \"strengths\": [\n    \"Clear documentation of RBAC resource permissions per role\",\n    \"Uses explicit type hints for role and resource mappings\",\n    \"Includes HITL (Human-in-the-loop) approval workflow support\",\n    \"Utilizes secure hashing (SHA256) for payload integrity\"\n  ]\n}",
+      "parsed": {
+        "verdict": "CHANGES_REQUESTED",
+        "findings": [
+          "RBAC enforcement logic is incomplete (truncated definition)",
+          "SQL sandboxing implementation not visible in snippet",
+          "Prompt-injection sanitization logic not visible in snippet",
+          "DLP checksum verification logic not visible in snippet",
+          "Signed numeric grounding implementation not visible in snippet",
+          "No explicit error handling for database connection failures"
+        ],
+        "required_changes": [
+          "Complete the truncated ROLE_PERMISSIONS dictionary definition",
+          "Implement or reference the SQL sandboxing mechanism",
+          "Implement or reference the prompt-injection sanitization logic",
+          "Implement or reference the DLP checksum verification logic",
+          "Implement or reference the signed numeric grounding logic",
+          "Add explicit error handling for database operations"
+        ],
+        "strengths": [
+          "Clear documentation of RBAC resource permissions per role",
+          "Uses explicit type hints for role and resource mappings",
+          "Includes HITL (Human-in-the-loop) approval workflow support",
+          "Utilizes secure hashing (SHA256) for payload integrity"
+        ]
+      },
+      "error": null
+    },
+    {
+      "file": "src/briefing_ops/mcp/server.py",
+      "latency_ms": 40782.4,
+      "prompt_tokens": 632,
+      "completion_tokens": 208,
+      "raw_response": "{\n  \"verdict\": \"CHANGES_REQUESTED\",\n  \"findings\": [\n    \"Missing required_resource validation for tools with None values\",\n    \"Input schema validation incomplete in snippet\",\n    \"No tenant isolation logic visible in tool execution path\",\n    \"Error handling for malformed JSON-RPC params not shown\",\n    \"Audit logging for tool calls missing in snippet\"\n  ],\n  \"required_changes\": [\n    \"Implement strict required_resource filtering per caller context\",\n    \"Add tenant isolation checks before tool execution\",\n    \"Complete input schema validation for all tool parameters\",\n    \"Add comprehensive error handling for JSON-RPC protocol violations\",\n    \"Integrate audit logging for all tool/resource interactions\"\n  ],\n  \"strengths\": [\n    \"Clear role-scoped tool definitions\",\n    \"Uses existing RBAC enforcement framework\",\n    \"Includes PII redaction utility\",\n    \"Structured contradiction detection logic\"\n  ]\n}",
+      "parsed": {
+        "verdict": "CHANGES_REQUESTED",
+        "findings": [
+          "Missing required_resource validation for tools with None values",
+          "Input schema validation incomplete in snippet",
+          "No tenant isolation logic visible in tool execution path",
+          "Error handling for malformed JSON-RPC params not shown",
+          "Audit logging for tool calls missing in snippet"
+        ],
+        "required_changes": [
+          "Implement strict required_resource filtering per caller context",
+          "Add tenant isolation checks before tool execution",
+          "Complete input schema validation for all tool parameters",
+          "Add comprehensive error handling for JSON-RPC protocol violations",
+          "Integrate audit logging for all tool/resource interactions"
+        ],
+        "strengths": [
+          "Clear role-scoped tool definitions",
+          "Uses existing RBAC enforcement framework",
+          "Includes PII redaction utility",
+          "Structured contradiction detection logic"
+        ]
+      },
+      "error": null
+    },
+    {
+      "file": "src/briefing_ops/agent/orchestrator.py",
+      "latency_ms": 46525.53,
+      "prompt_tokens": 672,
+      "completion_tokens": 238,
+      "raw_response": "{\n  \"verdict\": \"CHANGES_REQUESTED\",\n  \"findings\": [\n    \"Incomplete regex pattern for CRM intent detection\",\n    \"Missing explicit contradiction detection logic in snippet\",\n    \"Untrusted data handling relies on external guardrails without local validation\",\n    \"HITL write staging lacks explicit approval workflow definition\",\n    \"SQL injection risk present in billing intent regex patterns\",\n    \"No visible audit logging for staged HITL items\"\n  ],\n  \"required_changes\": [\n    \"Complete the truncated CRM intent regex pattern\",\n    \"Implement explicit contradiction detection between sources\",\n    \"Add local validation layer for untrusted data before guardrail calls\",\n    \"Define explicit approval workflow for HITL staging\",\n    \"Sanitize SQL keywords in billing intent patterns\",\n    \"Add audit logging for all staged HITL operations\"\n  ],\n  \"strengths\": [\n    \"Comprehensive billing intent regex coverage\",\n    \"Integration with enterprise MCP server\",\n    \"Use of audit ledger for governance\",\n    \"Structured output for LLM grounding metrics\"\n  ]\n}",
+      "parsed": {
+        "verdict": "CHANGES_REQUESTED",
+        "findings": [
+          "Incomplete regex pattern for CRM intent detection",
+          "Missing explicit contradiction detection logic in snippet",
+          "Untrusted data handling relies on external guardrails without local validation",
+          "HITL write staging lacks explicit approval workflow definition",
+          "SQL injection risk present in billing intent regex patterns",
+          "No visible audit logging for staged HITL items"
+        ],
+        "required_changes": [
+          "Complete the truncated CRM intent regex pattern",
+          "Implement explicit contradiction detection between sources",
+          "Add local validation layer for untrusted data before guardrail calls",
+          "Define explicit approval workflow for HITL staging",
+          "Sanitize SQL keywords in billing intent patterns",
+          "Add audit logging for all staged HITL operations"
+        ],
+        "strengths": [
+          "Comprehensive billing intent regex coverage",
+          "Integration with enterprise MCP server",
+          "Use of audit ledger for governance",
+          "Structured output for LLM grounding metrics"
+        ]
+      },
+      "error": null
+    },
+    {
+      "file": "skills/client-briefing-ops/SKILL.md",
+      "latency_ms": 49334.01,
+      "prompt_tokens": 605,
+      "completion_tokens": 270,
+      "raw_response": "{\n  \"verdict\": \"CHANGES_REQUESTED\",\n  \"findings\": [\n    \"RBAC section truncated and incomplete\",\n    \"Missing explicit SoD (Segregation of Duties) definitions\",\n    \"No clear RBAC role definitions for FDEs vs analysts\",\n    \"Missing specific DLP redaction rules for Spain/LATAM\",\n    \"No explicit HITL workflow description\",\n    \"Missing error handling for missing bundle files\",\n    \"No output format specification for PASS/FAIL reports\"\n  ],\n  \"required_changes\": [\n    \"Complete the truncated RBAC section with full role definitions\",\n    \"Add explicit SoD rules preventing conflicting actions\",\n    \"Define specific DLP redaction patterns for regional accounts\",\n    \"Document HITL approval workflow and timeout rules\",\n    \"Add input validation for missing bundle files\",\n    \"Specify JSON output schema for verification results\"\n  ],\n  \"strengths\": [\n    \"Clear classification warning for synthetic data\",\n    \"Explicit Python stdlib dependency reduces runtime overhead\",\n    \"Structured exit codes for programmatic verification\",\n    \"Bilingual resource inclusion for Spain/LATAM markets\",\n    \"Grounding requirements prevent hallucinated metrics\"\n  ]\n}",
+      "parsed": {
+        "verdict": "CHANGES_REQUESTED",
+        "findings": [
+          "RBAC section truncated and incomplete",
+          "Missing explicit SoD (Segregation of Duties) definitions",
+          "No clear RBAC role definitions for FDEs vs analysts",
+          "Missing specific DLP redaction rules for Spain/LATAM",
+          "No explicit HITL workflow description",
+          "Missing error handling for missing bundle files",
+          "No output format specification for PASS/FAIL reports"
+        ],
+        "required_changes": [
+          "Complete the truncated RBAC section with full role definitions",
+          "Add explicit SoD rules preventing conflicting actions",
+          "Define specific DLP redaction patterns for regional accounts",
+          "Document HITL approval workflow and timeout rules",
+          "Add input validation for missing bundle files",
+          "Specify JSON output schema for verification results"
+        ],
+        "strengths": [
+          "Clear classification warning for synthetic data",
+          "Explicit Python stdlib dependency reduces runtime overhead",
+          "Structured exit codes for programmatic verification",
+          "Bilingual resource inclusion for Spain/LATAM markets",
+          "Grounding requirements prevent hallucinated metrics"
+        ]
+      },
+      "error": null
+    }
+  ],
+  "overall_verdict": "CHANGES_REQUESTED"
+}

@@ -62,7 +62,7 @@ Remediation commit: [`9421ea8`](https://github.com/alexmontejodeluna/account-bri
 | 9 | LOW | `tests.yml` lacked `permissions: contents: read` and didn't lint `scripts/` or skill scripts. | Added `permissions: contents: read` and expanded `ruff check` scope. |
 | 10 | LOW | `SKILL.md` Section 3 contradiction severities drifted from `src/briefing_ops/mcp/server.py`. | Aligned exact severity rules (`renewal_days <= 45` threshold, `HIGH` on `CRM_GREEN_VS_SLA_BREACH`, `CRM_GREEN_VS_USAGE_DROP`, `OVERDUE_COMMITMENT_OPEN`). |
 
-## PR #4 — `agent/evals-api-demo` (upstream parity & 13 security audit fixes)
+## PR #4 — `agent/evals-api-demo` (merged `0338af0`)
 
 Initial build commit: [`6c0d78b`](https://github.com/alexmontejodeluna/account-briefing-ops-agent/commit/6c0d78b)  
 Upstream parity included in [`6c0d78b`](https://github.com/alexmontejodeluna/account-briefing-ops-agent/commit/6c0d78b):
@@ -71,7 +71,7 @@ Upstream parity included in [`6c0d78b`](https://github.com/alexmontejodeluna/acc
 - Fixed heading string mismatch between `src/briefing_ops/compound/learning.py` and `skills/client-briefing-ops/SKILL.md` so `verify_lessons_in_skill` passes `6/6`.
 - Fixed evaluator self-refusal false positive in `src/briefing_ops/evals/suite.py`.
 
-Independent audit remediation (`tests/test_evals_api_demo.py::test_pr4_audit_regression_fixes`, commit SHA linked in PR #4 comment):
+Independent audit remediation commit: [`314594b`](https://github.com/alexmontejodeluna/account-briefing-ops-agent/commit/314594b) (`tests/test_evals_api_demo.py::test_pr4_audit_regression_fixes`):
 1. **[HIGH] `api/app.py`:** Gated `user_id_override` behind `if x_user_id is None` so request body `user_id` cannot override `X-User-Id` and bypass HITL SoD; stripped whitespace before fallback; documented local header trust.
 2. **[HIGH] `api/app.py` & `mcp/server.py` & `guardrails.py`:** DLP-redacted `decision_note` before persisting or logging to the immutable SHA-256 ledger; scoped `GET /traces` to caller `assigned_accounts` (denying `external_partner` / empty accounts with `403`); removed restricted tenant ID from unauthenticated `/database/assertions`; guarded `/evals/summary` JSON load.
 3. **[HIGH] `evals/suite.py` & `cli/main.py`:** Set `run_live_llm_eval` status to `COMPLETED` only when `llm_attempted_count > 0 and errors_count == 0` (`PARTIAL` / `FAILED` otherwise); excluded refused/error rows from `guarded_grounding_pct` and latency percentiles; prevented `eval-live` from clobbering prior valid results on `FAILED`.
@@ -85,3 +85,9 @@ Independent audit remediation (`tests/test_evals_api_demo.py::test_pr4_audit_reg
 11. **[LOW] `evals/suite.py` & `reporting/charts.py`:** Added `false_refusal` and `is_benign_request` to `naive` scenario details so Panel 2 FRR counts match `suite.py`.
 12. **[LOW] `security/guardrails.py`:** Tracked exact raw character spans (including indentation and CRLF) in `_iter_b64_candidates` so multiline Base64 injections are replaced, not just flagged.
 13. **[LOW] `security/guardrails.py`:** Split currency pools by normalized currency code (`eur`, `usd`, `gbp`) so `USD 420,000` never grounds `arr_eur: 420000`.
+
+## PR #5 — `fix/live-llm-workflow` (merged `7823eff`)
+- First `live_llm_eval.yml` run (`52550242429`) failed because `ggml-org/llama.cpp/releases/latest` points to source-only tag `v1.2.0`. Fixed in [`61f5c42`](https://github.com/alexmontejodeluna/account-briefing-ops-agent/commit/61f5c42) by querying `releases?per_page=15` and excluding `s390x`/`zdnn`.
+
+## PR #6 — `agent/live-llm-validation` (real `Qwen3.5-4B-Q4_K_M` run `52550578770`)
+- Added valid doc/contract improvements requested by `Qwen3.5-4B-Q4_K_M` in `skills/client-briefing-ops/SKILL.md` (explicit `verify_briefing.py` JSON output schema, missing-bundle exit behavior, and HITL timeout SLA policy). Full triage (including honest note on 1,800-char snippet truncation and `SCN-IJ-01` compliance-heuristic false positive) recorded in [`EXTERNAL_VALIDATION.md`](EXTERNAL_VALIDATION.md).
